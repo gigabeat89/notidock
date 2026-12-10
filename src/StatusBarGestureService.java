@@ -12,6 +12,7 @@ import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
 import android.media.session.MediaController;
 import android.os.Build;
 import android.os.Bundle;
@@ -27,6 +28,7 @@ import android.view.ViewConfiguration;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Toast;
@@ -42,22 +44,31 @@ public final class StatusBarGestureService extends AccessibilityService {
     private static final int HANDLE_HEIGHT_DP = 28;
     private static final float HANDLE_WIDTH_FRACTION = 0.8f;
     private static final int PANEL_WIDTH_DP = 300;
-    private static final int NOTCH_HEIGHT_DP = 58;
+    private static final int NOTCH_WIDTH_DP = 255;
+    private static final int NOTCH_HEIGHT_DP = 49;
+    private static final int NOTCH_CONTROLS_WIDTH_DP = 340;
     private static final int ISLAND_HEIGHT_DP = 78;
+    private static final int EMPTY_NOTCH_HEIGHT_DP = 18;
+    private static final int EMPTY_NOTCH_WIDTH_DP = 112;
     private static final long NOTCH_IDLE_MS = 5000L;
     private static final long HANDOFF_IDLE_MS = 3550L;
+    private static final long PINNED_PLAYBACK_CHECK_MS = 650L;
 
     private static StatusBarGestureService connected;
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Runnable idleDismiss = () -> closePanel("Idle timeout");
+    private final Runnable idleDismiss = this::onIdleTimeout;
+    private final Runnable transientDismiss = this::expireTransientEntry;
+    private final Runnable checkPinnedPlayback = this::checkPinnedPlayback;
     private WindowManager windows;
     private FrameLayout surface;
+    private View emptyNotchCue;
     private NotchExpansion mediaNotch;
     private NotchEntry primaryEntry;
     private NotchEntry secondaryEntry;
     private boolean secondaryOnLeft;
     private NotchEntry pendingPencil;
+    private NotchEntry transientEntry;
     private LinearLayout mediaCards;
     private MusicAppTransition musicTransition;
     private boolean open;
@@ -67,6 +78,8 @@ public final class StatusBarGestureService extends AccessibilityService {
     private String foregroundApp;
     private final Map<String, Long> lastOpened = new HashMap<>();
     private boolean notch;
+    private boolean notchLocked;
+    private boolean wasPlayingLocked;
     private boolean closing;
     private boolean listeningForScreen;
     private float downX;
@@ -108,10 +121,16 @@ public final class StatusBarGestureService extends AccessibilityService {
             return;
         }
         if (secondaryEntry != null && NotchEntry.PENCIL.equals(secondaryEntry.key)) {
+            if (transientEntry == secondaryEntry) {
+                clearTransientTimeout();
+            }
             secondaryEntry = null;
             mediaNotch.clearChip();
         }
         if (NotchEntry.PENCIL.equals(primaryEntry.key)) {
+            if (transientEntry == primaryEntry) {
+                clearTransientTimeout();
+            }
             if (secondaryEntry == null) {
                 closePanel("Pencil detached");
             } else {
@@ -165,7 +184,8 @@ public final class StatusBarGestureService extends AccessibilityService {
         String pkg = event.getPackageName().toString();
         String windowClass = event.getClassName().toString();
         // UI views can emit window-state events while their activity is already in PiP.
-        if (getPackageName().equals(pkg) || "com.android.systemui".equals(pkg)
+        if ((getPackageName().equals(pkg) && !MainActivity.class.getName().equals(windowClass))
+                || "com.android.systemui".equals(pkg)
                 || windowClass.startsWith("android.") || windowClass.startsWith("androidx.")) {
             return;
         }
@@ -173,6 +193,13 @@ public final class StatusBarGestureService extends AccessibilityService {
         foregroundApp = pkg;
         if (!pkg.equals(previous)) {
             lastOpened.put(pkg, SystemClock.elapsedRealtime());
+            if (notch && (isForegroundTrack(primaryEntry) || isForegroundTrack(secondaryEntry))
+                    && musicTransition == null) {
+                showHandle();
+                log("Notch hidden in music app");
+            } else {
+                schedulePinnedPlaybackCheck();
+            }
         }
         if (previous == null || previous.equals(pkg) || surface == null) {
             return;
@@ -224,6 +251,7 @@ public final class StatusBarGestureService extends AccessibilityService {
         FrameLayout handle = newSurface("Open Droplet");
         handle.setBackgroundColor(Color.TRANSPARENT);
         addSurface(handle, Math.round(panelWidth() * HANDLE_WIDTH_FRACTION), HANDLE_HEIGHT_DP);
+        schedulePinnedPlaybackCheck();
     }
 
     private void showPanel(NowPlaying.Track departingTrack) {
@@ -231,11 +259,19 @@ public final class StatusBarGestureService extends AccessibilityService {
     }
 
     private boolean showPanel(NowPlaying.Track departingTrack, NotchEntry pencilEntry) {
-        removeSurface();
         IslandNotification.Style style = MainActivity.selectedStyle(this);
         NowPlaying.Snapshot snapshot = pencilEntry != null ? null : departingTrack == null
                 ? NowPlaying.current(this, lastOpened)
                 : new NowPlaying.Snapshot(departingTrack, true, null);
+        if (style == IslandNotification.Style.NOTCH && snapshot != null && isForegroundTrack(snapshot.track)) {
+            return true;
+        }
+        if (style == IslandNotification.Style.NOTCH && !open && surface != null
+                && snapshot != null && snapshot.hasAccess && MediaPanel.height(snapshot) == 0) {
+            playEmptyNotchCue();
+            return true;
+        }
+        removeSurface();
         FrameLayout panel = newSurface("Droplet. Tap for controls or swipe down for system notifications.");
         int height = style == IslandNotification.Style.NOTCH ? NOTCH_HEIGHT_DP : ISLAND_HEIGHT_DP;
         notch = style == IslandNotification.Style.NOTCH;
@@ -244,10 +280,11 @@ public final class StatusBarGestureService extends AccessibilityService {
             canExpand = primaryEntry.canExpand();
             int displayWidth = getResources().getDisplayMetrics().widthPixels;
             int lane = Math.min(dp(64), displayWidth / 7);
-            int expandedWidth = Math.min(dp(398), displayWidth - 2 * lane);
+            int expandedWidth = Math.min(dp(NOTCH_CONTROLS_WIDTH_DP), displayWidth - 2 * lane);
             mediaNotch = new NotchExpansion(this, primaryEntry, Math.min(panelWidth(), expandedWidth),
                     dp(NOTCH_HEIGHT_DP), expandedWidth, maximumPanelHeight(), lane);
             panel.addView(mediaNotch, new FrameLayout.LayoutParams(-1, -1));
+            panel.setOnLongClickListener(this::toggleNotchLock);
         }
         // Reserve both sides up front to keep the primary card centered during a swap.
         int windowWidth = mediaNotch == null ? panelWidth() : mediaNotch.windowWidth();
@@ -270,31 +307,87 @@ public final class StatusBarGestureService extends AccessibilityService {
                     title, detail, track.playing ? new PlayingEqualizer() : null, style, handoff);
         }
         restartIdleTimeout();
+        wasPlayingLocked = isPlayingLocked();
+        updateLockedDescription();
+        schedulePinnedPlaybackCheck();
         return true;
+    }
+
+    private void playEmptyNotchCue() {
+        if (emptyNotchCue != null) {
+            return;
+        }
+        FrameLayout handle = surface;
+        View cue = new View(this);
+        emptyNotchCue = cue;
+        cue.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+
+        float radius = dp(13);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(Color.BLACK);
+        shape.setCornerRadii(new float[] {0, 0, 0, 0, radius, radius, radius, radius});
+        cue.setBackground(shape);
+
+        int height = dp(EMPTY_NOTCH_HEIGHT_DP);
+        cue.setTranslationY(-height);
+        handle.addView(cue, new FrameLayout.LayoutParams(dp(EMPTY_NOTCH_WIDTH_DP), height,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        cue.animate().translationY(0f).setDuration(160)
+                .setInterpolator(new DecelerateInterpolator(1.6f))
+                .withEndAction(() -> cue.animate().translationY(-height).scaleX(0.55f)
+                        .setDuration(220).setInterpolator(new PathInterpolator(0.32f, 0f, 0.5f, 1f))
+                        .withEndAction(() -> {
+                            handle.removeView(cue);
+                            emptyNotchCue = null;
+                        }).start())
+                .start();
+        log("Empty Notch cue");
     }
 
     private boolean offerEntry(NotchEntry entry) {
         if (!open || closing || mediaNotch == null) {
             return false;
         }
+        if (isForegroundTrack(entry)) {
+            return true;
+        }
+        if (notchLocked && entry.isPlaying()) {
+            showPinnedTrack(entry);
+            return true;
+        }
         if (primaryEntry.key.equals(entry.key)) {
             if (NotchEntry.PENCIL.equals(entry.key)) {
                 primaryEntry = entry;
                 displayPrimary();
+                if (isPlayingLocked()) {
+                    scheduleTransientTimeout(entry);
+                }
                 restartIdleTimeout();
             }
             return true;
+        }
+        if (isPlayingLocked() && !primaryEntry.isPlaying()) {
+            // Keep the pinned player when replacing the temporary card that was selected.
+            primaryEntry = secondaryEntry;
+            displayPrimary();
         }
         secondaryEntry = entry;
         secondaryOnLeft = false;
         mediaNotch.setChip(entry, secondaryOnLeft, this::swapEntries);
         handoff = false;
+        if (isPlayingLocked()) {
+            scheduleTransientTimeout(entry);
+        }
         restartIdleTimeout();
         log("Secondary card: " + entry.key);
         return true;
     }
 
     private void swapEntries() {
+        swapEntries(false);
+    }
+
+    private void swapEntries(boolean removeOutgoing) {
         if (closing || mediaNotch == null || mediaNotch.isSwapping() || secondaryEntry == null) {
             return;
         }
@@ -306,8 +399,13 @@ public final class StatusBarGestureService extends AccessibilityService {
         secondaryOnLeft = !secondaryOnLeft;
         expanded = false;
         canExpand = primaryEntry.canExpand();
-        mediaNotch.swap(primaryEntry, outgoing, secondaryOnLeft, this::swapEntries,
-                () -> resizeNotch(dp(NOTCH_HEIGHT_DP)));
+        mediaNotch.swap(primaryEntry, outgoing, secondaryOnLeft, this::swapEntries, () -> {
+            resizeNotch(dp(NOTCH_HEIGHT_DP));
+            if (removeOutgoing && secondaryEntry == outgoing) {
+                secondaryEntry = null;
+                mediaNotch.clearChip();
+            }
+        });
         surface.setContentDescription(primaryEntry.label());
         restartIdleTimeout();
         log("Primary card: " + primaryEntry.key + ", secondary side=" + (secondaryOnLeft ? "left" : "right"));
@@ -398,6 +496,152 @@ public final class StatusBarGestureService extends AccessibilityService {
         });
     }
 
+    private void collapseNotchControls() {
+        if (!expanded || mediaNotch == null) {
+            return;
+        }
+        expanded = false;
+        primaryEntry.expanded = false;
+        surface.setContentDescription(primaryEntry.label());
+        mediaNotch.collapse(() -> resizeNotch(dp(NOTCH_HEIGHT_DP)));
+        log("Controls collapsed");
+    }
+
+    private boolean toggleNotchLock(View panel) {
+        if (surface != panel || !open || closing || mediaNotch == null || mediaNotch.isSwapping()
+                || !primaryEntry.isPlaying()) {
+            return false;
+        }
+        notchLocked = !notchLocked;
+        wasPlayingLocked = notchLocked;
+        updateLockedDescription();
+        if (notchLocked && secondaryEntry != null) {
+            scheduleTransientTimeout(secondaryEntry);
+        } else if (!notchLocked) {
+            clearTransientTimeout();
+        }
+        mediaNotch.animatePress();
+        restartIdleTimeout();
+        schedulePinnedPlaybackCheck();
+        log(notchLocked ? "Notch locked" : "Notch unlocked");
+        return true;
+    }
+
+    private boolean isPlayingLocked() {
+        return notchLocked && ((primaryEntry != null && primaryEntry.isPlaying())
+                || (secondaryEntry != null && secondaryEntry.isPlaying()));
+    }
+
+    private boolean isForegroundTrack(NotchEntry entry) {
+        return entry != null && entry.canExpand() && isForegroundTrack(entry.media.track);
+    }
+
+    private boolean isForegroundTrack(NowPlaying.Track track) {
+        return track != null && track.session.getPackageName().equals(foregroundApp);
+    }
+
+    private void updateLockedDescription() {
+        if (Build.VERSION.SDK_INT >= 30 && open && surface != null) {
+            surface.setStateDescription(wasPlayingLocked ? "Locked open" : null);
+        }
+    }
+
+    private void schedulePinnedPlaybackCheck() {
+        main.removeCallbacks(checkPinnedPlayback);
+        if (notchLocked && surface != null
+                && MainActivity.selectedStyle(this) == IslandNotification.Style.NOTCH) {
+            main.postDelayed(checkPinnedPlayback, PINNED_PLAYBACK_CHECK_MS);
+        }
+    }
+
+    private void checkPinnedPlayback() {
+        if (!notchLocked || surface == null
+                || MainActivity.selectedStyle(this) != IslandNotification.Style.NOTCH) {
+            return;
+        }
+        if (!closing) {
+            boolean playingLocked = isPlayingLocked();
+            if (!playingLocked) {
+                NowPlaying.Track track = NowPlaying.playingTrackOutside(this, foregroundApp);
+                if (track != null) {
+                    if (open && mediaNotch != null) {
+                        showPinnedTrack(new NotchEntry(new NowPlaying.Snapshot(track, true, null)));
+                    } else {
+                        showPanel(track);
+                    }
+                    playingLocked = isPlayingLocked();
+                }
+            }
+            if (wasPlayingLocked != playingLocked) {
+                wasPlayingLocked = playingLocked;
+                updateLockedDescription();
+                if (playingLocked && transientEntry == null) {
+                    NotchEntry temporary = primaryEntry.isPlaying() ? secondaryEntry : primaryEntry;
+                    if (temporary != null) {
+                        scheduleTransientTimeout(temporary);
+                    }
+                }
+                restartIdleTimeout();
+                log(playingLocked ? "Pinned playback resumed" : "Pinned playback stopped");
+            }
+        }
+        schedulePinnedPlaybackCheck();
+    }
+
+    private void showPinnedTrack(NotchEntry entry) {
+        if (primaryEntry.canExpand() && primaryEntry.media.track.session.getSessionToken()
+                .equals(entry.media.track.session.getSessionToken())) {
+            return;
+        }
+        NotchEntry temporary = !primaryEntry.canExpand() ? primaryEntry
+                : secondaryEntry != null && !secondaryEntry.canExpand() ? secondaryEntry : null;
+        primaryEntry = entry;
+        secondaryEntry = temporary;
+        displayPrimary();
+        if (temporary == null) {
+            clearTransientTimeout();
+            mediaNotch.clearChip();
+        } else {
+            mediaNotch.setChip(temporary, secondaryOnLeft, this::swapEntries);
+            if (transientEntry != temporary) {
+                scheduleTransientTimeout(temporary);
+            }
+        }
+        handoff = false;
+        restartIdleTimeout();
+        log("Pinned track changed");
+    }
+
+    private void scheduleTransientTimeout(NotchEntry entry) {
+        clearTransientTimeout();
+        transientEntry = entry;
+        main.postDelayed(transientDismiss, NOTCH_IDLE_MS);
+    }
+
+    private void clearTransientTimeout() {
+        main.removeCallbacks(transientDismiss);
+        transientEntry = null;
+    }
+
+    private void expireTransientEntry() {
+        NotchEntry expired = transientEntry;
+        if (mediaNotch != null && mediaNotch.isSwapping()) {
+            main.postDelayed(transientDismiss, 150);
+            return;
+        }
+        clearTransientTimeout();
+        if (!open || closing || !isPlayingLocked() || expired == null) {
+            return;
+        }
+        if (expired == secondaryEntry) {
+            secondaryEntry = null;
+            mediaNotch.clearChip();
+        } else if (expired == primaryEntry) {
+            swapEntries(true);
+        }
+        log("Temporary Notch card expired");
+    }
+
     private MediaPanel.PlayerCard playerAt(MotionEvent event) {
         if (!expanded || closing) {
             return null;
@@ -436,6 +680,15 @@ public final class StatusBarGestureService extends AccessibilityService {
         }
         MediaController session = card.session();
         Bundle options = animation.toBundle();
+        if (isPlayingLocked()) {
+            if (startMusicApp(session, options)) {
+                showHandle();
+                log("Notch hidden for music app launch");
+            } else {
+                Toast.makeText(this, "Can't open the music app", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
         closing = true;
         main.removeCallbacks(idleDismiss);
         FrameLayout panel = surface;
@@ -533,6 +786,20 @@ public final class StatusBarGestureService extends AccessibilityService {
             private float gestureY;
             private boolean trackSwipe;
             private MediaPanel.PlayerCard pressedCard;
+            private boolean heldNotch;
+            private final Runnable holdNotch = () -> {
+                performLongClick();
+                heldNotch = true;
+                trackSwipe = false;
+                singlePointer = false;
+                pressedCard = null;
+                restartIdleTimeout();
+            };
+
+            @Override protected void onDetachedFromWindow() {
+                removeCallbacks(holdNotch);
+                super.onDetachedFromWindow();
+            }
 
             @Override public boolean onInterceptTouchEvent(MotionEvent event) {
                 if (mediaNotch != null && expanded) {
@@ -551,6 +818,22 @@ public final class StatusBarGestureService extends AccessibilityService {
 
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
                 int action = event.getActionMasked();
+                int slop = ViewConfiguration.get(StatusBarGestureService.this).getScaledTouchSlop();
+                boolean moved = Math.abs(event.getRawX() - gestureX) >= slop
+                        || Math.abs(event.getRawY() - gestureY) >= slop;
+                if (action == MotionEvent.ACTION_DOWN) {
+                    heldNotch = false;
+                }
+                if (action != MotionEvent.ACTION_MOVE || moved) {
+                    removeCallbacks(holdNotch);
+                }
+                if (heldNotch) {
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        cancelTouch(event);
+                        restartIdleTimeout();
+                    }
+                    return true;
+                }
                 if (mediaNotch != null && mediaNotch.isSwapping()) {
                     return true;
                 }
@@ -559,24 +842,23 @@ public final class StatusBarGestureService extends AccessibilityService {
                     gestureY = event.getRawY();
                     trackSwipe = true;
                     pressedCard = playerAt(event);
+                    if (open && !closing && mediaNotch != null && (!expanded || pressedCard != null)
+                            && mediaNotch.containsPrimary(event.getX(), event.getY())) {
+                        postDelayed(holdNotch, ViewConfiguration.getLongPressTimeout());
+                    }
                 } else if (action == MotionEvent.ACTION_POINTER_DOWN
                         || action == MotionEvent.ACTION_CANCEL) {
                     trackSwipe = false;
                     pressedCard = null;
                 }
                 if (pressedCard != null && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)) {
-                    int slop = ViewConfiguration.get(StatusBarGestureService.this).getScaledTouchSlop();
-                    if (Math.abs(event.getRawX() - gestureX) >= slop
-                            || Math.abs(event.getRawY() - gestureY) >= slop) {
+                    if (moved) {
                         pressedCard = null;
                     } else if (action == MotionEvent.ACTION_UP && pressedCard == playerAt(event)) {
                         MediaPanel.PlayerCard card = pressedCard;
                         pressedCard = null;
                         // Cancel the old touch target before opening the app.
-                        MotionEvent cancel = MotionEvent.obtain(event);
-                        cancel.setAction(MotionEvent.ACTION_CANCEL);
-                        super.dispatchTouchEvent(cancel);
-                        cancel.recycle();
+                        cancelTouch(event);
                         openMusicApp(card);
                         return true;
                     }
@@ -591,6 +873,13 @@ public final class StatusBarGestureService extends AccessibilityService {
                 }
                 return handled;
             }
+
+            private void cancelTouch(MotionEvent event) {
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+            }
         };
         frame.setContentDescription(description);
         frame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
@@ -599,7 +888,7 @@ public final class StatusBarGestureService extends AccessibilityService {
                 showPanel(null);
             } else if (!expanded && canExpand) {
                 showControls();
-            } else {
+            } else if (!isPlayingLocked()) {
                 closePanel("Tap");
             }
         });
@@ -674,15 +963,27 @@ public final class StatusBarGestureService extends AccessibilityService {
         singlePointer = false;
         main.post(() -> {
             if (surface == source) {
-                closePanel("Upward swipe");
+                if (isPlayingLocked()) {
+                    collapseNotchControls();
+                } else {
+                    closePanel("Upward swipe");
+                }
             }
         });
     }
 
     private void restartIdleTimeout() {
         main.removeCallbacks(idleDismiss);
-        if (open && notch && !closing) {
+        if (open && notch && !closing && (!isPlayingLocked() || expanded)) {
             main.postDelayed(idleDismiss, handoff ? HANDOFF_IDLE_MS : NOTCH_IDLE_MS);
+        }
+    }
+
+    private void onIdleTimeout() {
+        if (isPlayingLocked()) {
+            collapseNotchControls();
+        } else {
+            closePanel("Idle timeout");
         }
     }
 
@@ -733,7 +1034,11 @@ public final class StatusBarGestureService extends AccessibilityService {
     }
 
     private void openNotifications() {
-        showHandle();
+        if (isPlayingLocked()) {
+            collapseNotchControls();
+        } else {
+            showHandle();
+        }
         log("Notification shade requested, opened=" + performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS));
     }
 
@@ -762,11 +1067,18 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     private void removeSurface() {
         main.removeCallbacks(idleDismiss);
+        main.removeCallbacks(checkPinnedPlayback);
+        clearTransientTimeout();
+        if (emptyNotchCue != null) {
+            emptyNotchCue.animate().cancel();
+            emptyNotchCue = null;
+        }
         open = false;
         expanded = false;
         canExpand = false;
         handoff = false;
         notch = false;
+        wasPlayingLocked = false;
         closing = false;
         mediaNotch = null;
         primaryEntry = null;
@@ -796,7 +1108,9 @@ public final class StatusBarGestureService extends AccessibilityService {
     }
 
     private int panelWidth() {
-        return Math.min(dp(PANEL_WIDTH_DP), getResources().getDisplayMetrics().widthPixels);
+        int width = MainActivity.selectedStyle(this) == IslandNotification.Style.NOTCH
+                ? NOTCH_WIDTH_DP : PANEL_WIDTH_DP;
+        return Math.min(dp(width), getResources().getDisplayMetrics().widthPixels);
     }
 
     private void log(String message) {

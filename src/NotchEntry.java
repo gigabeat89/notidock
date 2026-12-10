@@ -8,15 +8,16 @@ import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.text.TextUtils;
 
 final class NotchEntry {
     static final String PENCIL = "m-pencil";
+    private static final int CHARGING_GREEN = 0xff6deba3;
 
     final String key;
     final NowPlaying.Snapshot media;
@@ -41,8 +42,7 @@ final class NotchEntry {
     }
 
     NotchEntry(int battery) {
-        this(PENCIL, null, "M-Pencil", battery >= 0 && battery <= 100
-                ? "Charging  ·  " + battery + "%" : "Attached to the tablet", null, battery);
+        this(PENCIL, null, "M-Pencil", null, null, battery);
     }
 
     NotchEntry(String key, Drawable art, CharSequence title, CharSequence message, Drawable statusIcon) {
@@ -65,6 +65,10 @@ final class NotchEntry {
         return media != null && media.track != null;
     }
 
+    boolean isPlaying() {
+        return canExpand() && NowPlaying.isPlaying(media.track.session.getPlaybackState());
+    }
+
     int height() {
         return canExpand() ? MediaPanel.CARD_HEIGHT : MediaPanel.RECORDING_HEIGHT;
     }
@@ -82,32 +86,32 @@ final class NotchEntry {
             MediaPanel.populate(stack, media, compactWidth);
             return;
         }
+        if (pencil) {
+            populatePencil(stack, compactWidth);
+            return;
+        }
         LinearLayout row = new LinearLayout(context);
         row.setPadding(dp(context, 18), 0, dp(context, 18), 0);
         row.setGravity(Gravity.CENTER_VERTICAL);
         ImageView icon = new ImageView(context);
-        if (pencil || art == null) {
-            icon.setImageResource(pencil ? R.drawable.pen_widget_tip : R.drawable.ic_now_playing);
+        if (art == null) {
+            icon.setImageResource(R.drawable.ic_now_playing);
         } else {
             icon.setImageDrawable(art);
         }
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        row.addView(icon, new LinearLayout.LayoutParams(dp(context, pencil ? 100 : 38), dp(context, 40)));
+        row.addView(icon, new LinearLayout.LayoutParams(dp(context, 38), dp(context, 40)));
 
         LinearLayout labels = new LinearLayout(context);
         labels.setOrientation(LinearLayout.VERTICAL);
-        labels.setGravity(pencil ? Gravity.END : Gravity.START);
+        labels.setGravity(Gravity.START);
         LinearLayout.LayoutParams labelLayout = new LinearLayout.LayoutParams(0, -2, 1f);
         labelLayout.leftMargin = dp(context, 10);
         row.addView(labels, labelLayout);
         labels.addView(text(context, label(), 14, Color.WHITE));
         TextView detail = text(context, media == null ? message : media.summary().detail,
-                12, pencil ? 0xff54df91 : 0xffbdc9cf);
+                12, 0xffbdc9cf);
         Drawable marker = statusIcon;
-        if (pencil && battery >= 0 && battery <= 100) {
-            marker = context.getDrawable(R.drawable.ic_pencil_monitor).mutate();
-            marker.setTint(0xff54df91);
-        }
         if (marker != null) {
             int size = dp(context, 14);
             marker.setBounds(0, 0, size, size);
@@ -116,6 +120,62 @@ final class NotchEntry {
         }
         labels.addView(detail);
         stack.addView(row, new LinearLayout.LayoutParams(-1, dp(context, height())));
+    }
+
+    private void populatePencil(LinearLayout stack, int compactWidth) {
+        Context context = stack.getContext();
+        LinearLayout row = new LinearLayout(context);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(context, 18), 0, dp(context, 20), 0);
+        stack.addView(row, new LinearLayout.LayoutParams(compactWidth, dp(context, height())));
+
+        ImageView artwork = new ImageView(context);
+        artwork.setImageResource(R.drawable.pen_widget_tip);
+        artwork.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        row.addView(artwork, new LinearLayout.LayoutParams(0, dp(context, 48), 1f));
+
+        LinearLayout labels = new LinearLayout(context);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setGravity(Gravity.END);
+        LinearLayout.LayoutParams labelLayout = new LinearLayout.LayoutParams(-2, -2);
+        labelLayout.setMarginStart(dp(context, 8));
+        row.addView(labels, labelLayout);
+
+        TextView heading = text(context, title, 14, Color.WHITE);
+        heading.setIncludeFontPadding(false);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        heading.setGravity(Gravity.END);
+        labels.addView(heading);
+
+        if (battery < 0 || battery > 100) {
+            TextView attached = text(context, "Attached", 12, 0xffbdc9cf);
+            attached.setIncludeFontPadding(false);
+            attached.setGravity(Gravity.END);
+            labels.addView(attached);
+            return;
+        }
+
+        LinearLayout status = new LinearLayout(context);
+        status.setGravity(Gravity.CENTER_VERTICAL);
+        labels.addView(status);
+
+        TextView charging = text(context, "Charging", 12, CHARGING_GREEN);
+        charging.setIncludeFontPadding(false);
+        Drawable bolt = context.getDrawable(R.drawable.ic_pencil_monitor).mutate();
+        bolt.setTint(CHARGING_GREEN);
+        int boltSize = dp(context, 14);
+        bolt.setBounds(0, 0, boltSize, boltSize);
+        charging.setCompoundDrawablesRelative(bolt, null, null, null);
+        charging.setCompoundDrawablePadding(dp(context, 3));
+        status.addView(charging);
+
+        TextView percentage = text(context, battery + "%", 18, Color.WHITE);
+        percentage.setIncludeFontPadding(false);
+        percentage.setTypeface(Typeface.DEFAULT_BOLD);
+        percentage.setFontFeatureSettings("tnum");
+        LinearLayout.LayoutParams percentageLayout = new LinearLayout.LayoutParams(-2, -2);
+        percentageLayout.setMarginStart(dp(context, 8));
+        status.addView(percentage, percentageLayout);
     }
 
     View chip(Context context) {
@@ -172,20 +232,22 @@ final class NotchEntry {
             paint.setStrokeWidth(2.4f);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setColor(0xff40504a);
-            canvas.drawOval(8, 2, 36, 30, paint);
+            canvas.drawCircle(22, 16, 12.5f, paint);
             if (battery > 0 && battery <= 100) {
-                paint.setColor(0xffa9f0ca);
-                canvas.drawArc(8, 2, 36, 30, -90, 3.6f * battery, false, paint);
+                paint.setColor(CHARGING_GREEN);
+                canvas.drawArc(9.5f, 3.5f, 34.5f, 28.5f, -90, 3.6f * battery, false, paint);
             }
             paint.setStyle(Paint.Style.FILL);
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTypeface(Typeface.DEFAULT_BOLD);
             paint.setColor(Color.WHITE);
-            paint.setTextSize(10f);
-            canvas.drawText(battery >= 0 && battery <= 100 ? Integer.toString(battery) : "–", 22, 19.5f, paint);
+            paint.setTextSize(11f);
+            float batteryBaseline = 16 - (paint.ascent() + paint.descent()) / 2;
+            canvas.drawText(battery >= 0 && battery <= 100 ? Integer.toString(battery) : "–",
+                    22, batteryBaseline, paint);
             paint.setColor(0xffd0ded7);
-            paint.setTextSize(9.5f);
-            canvas.drawText("M-Pencil", 22, 41, paint);
+            paint.setTextSize(10f);
+            canvas.drawText("M-Pencil", 22, 40, paint);
             canvas.restore();
         }
     }

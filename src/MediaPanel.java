@@ -33,6 +33,7 @@ final class MediaPanel {
     private static final int MUTED = 0xffb4bdc6;
     static final int CARD_HEIGHT = 176;
     static final int HEADER_HEIGHT = 42;
+    private static final int NOTCH_ARTWORK_SIZE = 36;
     static final int RECORDING_HEIGHT = 58;
 
     private MediaPanel() {}
@@ -123,6 +124,10 @@ final class MediaPanel {
             session = track.session;
             setOrientation(VERTICAL);
             setPadding(dp(context, 18), dp(context, 14), dp(context, 18), dp(context, 16));
+            if (compactWidth > 0) {
+                // The compact header moves up into the padding reserved for controls.
+                setClipToPadding(false);
+            }
             setBackground(cardBackground(context, true));
 
             header = new LinearLayout(context);
@@ -135,7 +140,8 @@ final class MediaPanel {
             coverMask.setCornerRadius(dp(context, 9));
             artwork.setBackground(coverMask);
             artwork.setClipToOutline(true);
-            header.addView(artwork, new LinearLayout.LayoutParams(dp(context, HEADER_HEIGHT), -1));
+            int artworkSize = dp(context, compactWidth > 0 ? NOTCH_ARTWORK_SIZE : HEADER_HEIGHT);
+            header.addView(artwork, new LinearLayout.LayoutParams(artworkSize, artworkSize));
 
             LinearLayout labels = new LinearLayout(context);
             labels.setOrientation(VERTICAL);
@@ -143,14 +149,19 @@ final class MediaPanel {
             int labelMargin = dp(context, 10);
             labelLayout.setMarginStart(labelMargin);
             if (compactWidth > 0) {
-                int reservedWidth = 2 * getPaddingLeft() + dp(context, HEADER_HEIGHT)
+                int reservedWidth = 2 * getPaddingLeft() + artworkSize
                         + labelMargin + dp(context, 30);
                 labelLayout.width = Math.max(0, compactWidth - reservedWidth);
                 labelLayout.weight = 0;
             }
             header.addView(labels, labelLayout);
-            title = text(context, 15, Color.WHITE);
-            subtitle = text(context, 12, MUTED);
+            title = text(context, compactWidth > 0 ? 14 : 15, Color.WHITE);
+            subtitle = text(context, compactWidth > 0 ? 11 : 12, MUTED);
+            if (compactWidth > 0) {
+                title.setIncludeFontPadding(false);
+                subtitle.setIncludeFontPadding(false);
+                subtitle.setPadding(0, dp(context, 2), 0, 0);
+            }
             labels.addView(title);
             labels.addView(subtitle);
             if (compactWidth > 0) {

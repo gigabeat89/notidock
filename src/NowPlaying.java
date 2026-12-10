@@ -136,6 +136,18 @@ public final class NowPlaying extends NotificationListenerService {
         return null;
     }
 
+    static Track playingTrackOutside(Context context, String foregroundPackage) {
+        List<MediaController> sessions = sessions(context);
+        if (sessions != null) {
+            for (MediaController session : sessions) {
+                if (!session.getPackageName().equals(foregroundPackage) && isPlaying(session.getPlaybackState())) {
+                    return describe(context, session, true);
+                }
+            }
+        }
+        return null;
+    }
+
     private static List<MediaController> sessions(Context context) {
         MediaSessionManager manager = context.getSystemService(MediaSessionManager.class);
         try {

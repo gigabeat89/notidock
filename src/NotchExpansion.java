@@ -2,6 +2,9 @@ package local.droplet.poc;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
+import android.animation.Keyframe;
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
@@ -13,6 +16,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -44,6 +48,7 @@ final class NotchExpansion extends FrameLayout {
     private ValueAnimator motion;
     private float progress;
     private ValueAnimator swapMotion;
+    private ObjectAnimator pressMotion;
     private View outgoingContent;
     private View incomingChip;
 
@@ -56,7 +61,7 @@ final class NotchExpansion extends FrameLayout {
         this.maxHeight = maxHeight;
         this.chipLane = chipLane;
         density = getResources().getDisplayMetrics().density;
-        chipSize = Math.min(Math.round(44 * density), chipLane);
+        chipSize = Math.min(Math.min(Math.round(44 * density), compactHeight - Math.round(8 * density)), chipLane);
         paint.setColor(Color.BLACK);
         setWillNotDraw(false);
         setEntry(entry);
@@ -81,7 +86,7 @@ final class NotchExpansion extends FrameLayout {
         entry.populate(stack, compactWidth);
         player = stack.getChildAt(0) instanceof MediaPanel.PlayerCard
                 ? (MediaPanel.PlayerCard) stack.getChildAt(0) : null;
-        int cardHeight = Math.round(entry.height() * density);
+        int cardHeight = player == null ? compactHeight : Math.round(entry.height() * density);
         expandedHeight = Math.min(cardHeight, maxHeight);
         content = stack;
         scroll = null;
@@ -246,6 +251,42 @@ final class NotchExpansion extends FrameLayout {
         morphTo(1f, 420, null);
     }
 
+    void collapse(Runnable finish) {
+        morphTo(0f, 340, finish);
+    }
+
+    boolean containsPrimary(float x, float y) {
+        float center = getWidth() / 2f + contentOffset();
+        float top = getTranslationY();
+        return Math.abs(x - center) < primaryHalfWidth() && y >= top && y < top + visibleHeight();
+    }
+
+    void animatePress() {
+        if (pressMotion != null) {
+            pressMotion.cancel();
+        }
+        setPivotX(getWidth() / 2f);
+        setPivotY(0f);
+        pressMotion = ObjectAnimator.ofPropertyValuesHolder(this,
+                pressScale(View.SCALE_X, getScaleX(), 0.92f, 1.018f),
+                pressScale(View.SCALE_Y, getScaleY(), 0.76f, 1.035f));
+        pressMotion.setDuration(380);
+        pressMotion.setInterpolator(new LinearInterpolator());
+        pressMotion.start();
+    }
+
+    private static PropertyValuesHolder pressScale(android.util.Property<View, Float> property,
+            float start, float pressed, float rebound) {
+        AccelerateDecelerateInterpolator ease = new AccelerateDecelerateInterpolator();
+        Keyframe down = Keyframe.ofFloat(0.30f, pressed);
+        Keyframe up = Keyframe.ofFloat(0.74f, rebound);
+        Keyframe rest = Keyframe.ofFloat(1f, 1f);
+        down.setInterpolator(ease);
+        up.setInterpolator(ease);
+        rest.setInterpolator(ease);
+        return PropertyValuesHolder.ofKeyframe(property, Keyframe.ofFloat(0f, start), down, up, rest);
+    }
+
     void dismiss(Runnable finish) {
         finishSwap();
         if (chipExtension != 0f) {
@@ -321,8 +362,9 @@ final class NotchExpansion extends FrameLayout {
             View row = stack.getChildAt(0);
             row.setTranslationX(inset);
             ViewGroup.LayoutParams layout = row.getLayoutParams();
-            if (layout.width != compactWidth) {
+            if (layout.width != compactWidth || layout.height != compactHeight) {
                 layout.width = compactWidth;
+                layout.height = compactHeight;
                 row.setLayoutParams(layout);
             }
         }
@@ -400,6 +442,10 @@ final class NotchExpansion extends FrameLayout {
     }
 
     @Override protected void onDetachedFromWindow() {
+        if (pressMotion != null) {
+            pressMotion.cancel();
+            pressMotion = null;
+        }
         stopMorph();
         stopChipMotion();
         if (swapMotion != null) {
