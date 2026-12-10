@@ -261,6 +261,11 @@ final class NotchExpansion extends FrameLayout {
         return Math.abs(x - center) < primaryHalfWidth() && y >= top && y < top + visibleHeight();
     }
 
+    boolean containsPanel(float x, float y) {
+        float top = getTranslationY();
+        return x >= leftEdge() && x < rightEdge() && y >= top && y < top + visibleHeight();
+    }
+
     void animatePress() {
         if (pressMotion != null) {
             pressMotion.cancel();
@@ -418,7 +423,9 @@ final class NotchExpansion extends FrameLayout {
         float corner = lerp(18f, 23f, heightProgress) * density;
         float lip = 9f * density;
         outline.reset();
-        outline.moveTo(left, 0f);
+        // Put the anti-aliased top edge outside the surface so its first visible row is solid.
+        outline.moveTo(left, -1f);
+        outline.lineTo(right, -1f);
         outline.lineTo(right, 0f);
         outline.cubicTo(innerRight + density, 0f, innerRight, 4f * density, innerRight, lip);
         outline.lineTo(innerRight, bottom - corner);

@@ -421,8 +421,11 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     private void resizeNotch(int height) {
         WindowManager.LayoutParams layout = (WindowManager.LayoutParams) surface.getLayoutParams();
-        if (layout.height != height) {
+        int outsideTouch = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        int flags = expanded ? layout.flags | outsideTouch : layout.flags & ~outsideTouch;
+        if (layout.height != height || layout.flags != flags) {
             layout.height = height;
+            layout.flags = flags;
             windows.updateViewLayout(surface, layout);
         }
     }
@@ -441,6 +444,7 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     private void showControls() {
         if (mediaNotch != null) {
+            expanded = true;
             expandNotch();
         } else {
             NowPlaying.Snapshot snapshot = NowPlaying.current(this, lastOpened);
@@ -466,6 +470,8 @@ public final class StatusBarGestureService extends AccessibilityService {
                 showHandle();
                 return;
             }
+            expanded = true;
+            resizeNotch(dp(visibleHeight));
             mediaCards = stack;
             panel.setTranslationY(-dp(22));
             panel.setAlpha(0f);
@@ -473,7 +479,6 @@ public final class StatusBarGestureService extends AccessibilityService {
                     .setInterpolator(new DecelerateInterpolator()).start();
         }
         open = true;
-        expanded = true;
         handoff = false;
         log("Controls opened");
         restartIdleTimeout();
@@ -505,6 +510,18 @@ public final class StatusBarGestureService extends AccessibilityService {
         surface.setContentDescription(primaryEntry.label());
         mediaNotch.collapse(() -> resizeNotch(dp(NOTCH_HEIGHT_DP)));
         log("Controls collapsed");
+    }
+
+    private void collapseControlsFromOutside(View source) {
+        if (surface != source || !expanded || closing) {
+            return;
+        }
+        if (mediaNotch != null) {
+            collapseNotchControls();
+            restartIdleTimeout();
+        } else {
+            showPanel(null);
+        }
     }
 
     private boolean toggleNotchLock(View panel) {
@@ -818,6 +835,10 @@ public final class StatusBarGestureService extends AccessibilityService {
 
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
                 int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_OUTSIDE) {
+                    collapseControlsFromOutside(this);
+                    return true;
+                }
                 int slop = ViewConfiguration.get(StatusBarGestureService.this).getScaledTouchSlop();
                 boolean moved = Math.abs(event.getRawX() - gestureX) >= slop
                         || Math.abs(event.getRawY() - gestureY) >= slop;
@@ -838,6 +859,13 @@ public final class StatusBarGestureService extends AccessibilityService {
                     return true;
                 }
                 if (action == MotionEvent.ACTION_DOWN) {
+                    if (expanded && mediaNotch != null && !mediaNotch.containsPanel(event.getX(), event.getY())) {
+                        trackSwipe = false;
+                        singlePointer = false;
+                        pressedCard = null;
+                        collapseControlsFromOutside(this);
+                        return true;
+                    }
                     gestureX = event.getRawX();
                     gestureY = event.getRawY();
                     trackSwipe = true;
@@ -1047,6 +1075,7 @@ public final class StatusBarGestureService extends AccessibilityService {
                 width, dp(heightDp),
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         layout.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
