@@ -1,0 +1,4 @@
+<resources>
+    <string name="droplet_gestures_title">Droplet status bar gestures</string>
+    <string name="droplet_gestures_description">Swipe down from the center of the status bar to open Droplet. Swipe down on Droplet to open system notifications. The service does not read the contents of other apps.</string>
+</resources>
