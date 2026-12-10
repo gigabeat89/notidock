@@ -73,15 +73,33 @@ public final class IslandNotification {
     /** Reveals a panel that stays in the host until it is removed by the host. */
     public static void showStatusPanel(FrameLayout root, Drawable artwork, CharSequence title,
             CharSequence message, Drawable statusIcon, Style style) {
+        addStatusPanel(root, artwork, title, message, statusIcon, style, false).reveal();
+    }
+
+    public static void showMediaPanel(FrameLayout root, Drawable artwork, CharSequence title,
+            CharSequence message, Drawable waveform, Style style, boolean handoff) {
+        IslandCard card = addStatusPanel(root, artwork, title, message, waveform, style, true);
+        if (handoff && style == Style.NOTCH) {
+            card.arriveFromBelow();
+        } else {
+            card.reveal();
+        }
+    }
+
+    private static IslandCard addStatusPanel(FrameLayout root, Drawable artwork, CharSequence title,
+            CharSequence message, Drawable statusIcon, Style style, boolean trailingStatus) {
         Context context = root.getContext();
         root.removeAllViews();
         IslandCard card = new IslandCard(context, artwork, title, message, style, true, statusIcon);
         card.setTag(STATUS_PANEL_TAG);
+        if (trailingStatus) {
+            card.setTrailingStatus();
+        }
         FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, dp(context, IslandCard.HEIGHT_DP), Gravity.TOP);
         layout.topMargin = topOffset(context, style);
         root.addView(card, layout);
-        card.reveal();
+        return card;
     }
 
     /** Animates the panel away, then lets the host remove its container. */

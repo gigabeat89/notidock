@@ -72,10 +72,6 @@ final class PencilMonitor {
         return readAttachment(resolver) != null;
     }
 
-    static boolean isAttached(ContentResolver resolver) {
-        return "true".equals(readAttachment(resolver));
-    }
-
     void stop() {
         if (readerThread != null) {
             readerThread.quitSafely();
@@ -105,7 +101,7 @@ final class PencilMonitor {
         }
     }
 
-    static int readBatteryLevel(ContentResolver resolver) {
+    private static int readBatteryLevel(ContentResolver resolver) {
         try {
             return Settings.Global.getInt(resolver, LEVEL, -1);
         } catch (SecurityException ignored) {

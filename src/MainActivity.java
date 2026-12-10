@@ -94,6 +94,10 @@ public final class MainActivity extends Activity {
         gestures.setOnClickListener(view -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         addRow(panel, gestures, 10, dp(48));
 
+        Button media = button("Now Playing access", 0xfffafcfb, 0xffb8cdc5, 0xff174539);
+        media.setOnClickListener(view -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        addRow(panel, media, 10, dp(48));
+
         root.post(() -> showInApp(root));
     }
 
@@ -185,6 +189,8 @@ public final class MainActivity extends Activity {
         button.setAllCaps(false);
         button.setTextColor(textColor);
         button.setStateListAnimator(null);
+        button.setElevation(0f);
+        button.setTranslationZ(0f);
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x3390bba7),
                 shape(fill, stroke, 11), null));
         return button;

@@ -3,6 +3,7 @@ package local.droplet.island;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
+import android.animation.ObjectAnimator;
 import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
 import android.content.Context;
@@ -12,6 +13,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.Animatable;
 import android.graphics.drawable.Drawable;
 import android.text.TextPaint;
 import android.text.TextUtils;
@@ -57,6 +59,7 @@ final class IslandCard extends View {
     private Animator animator;
     private float spread;
     private float messageWidth;
+    private boolean trailingStatus;
 
     IslandCard(Context context, Drawable icon, CharSequence title, CharSequence message,
             IslandNotification.Style style, boolean statusLayout, Drawable statusIcon) {
@@ -113,19 +116,36 @@ final class IslandCard extends View {
 
     void reveal() {
         if (isNotch) {
-            notchOpening().start();
+            setLayerType(View.LAYER_TYPE_NONE, null);
+            ObjectAnimator slide = ObjectAnimator.ofFloat(this, View.TRANSLATION_Y, 0f);
+            slide.setDuration(NOTCH_OPEN_MS);
+            slide.setInterpolator(new DecelerateInterpolator(1.5f));
+            animator = slide;
+            slide.start();
         } else {
             animator = islandOpening();
             animator.start();
         }
     }
 
+    void setTrailingStatus() {
+        trailingStatus = true;
+    }
+
+    void arriveFromBelow() {
+        setLayerType(View.LAYER_TYPE_NONE, null);
+        setTranslationY(29 * density);
+        setScaleX(0.77f);
+        animate().translationY(0f).scaleX(1f).setDuration(320)
+                .setInterpolator(new DecelerateInterpolator(1.7f)).start();
+    }
+
     void conceal(Runnable onEnd) {
+        cancelAnimator();
         if (isNotch) {
             animate().cancel();
             notchClosing(0L).withEndAction(onEnd).start();
         } else {
-            cancelAnimator();
             finishWith(islandClosing(spread), onEnd);
         }
     }
@@ -173,7 +193,35 @@ final class IslandCard extends View {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (statusIcon instanceof Animatable) {
+            statusIcon.setCallback(this);
+            ((Animatable) statusIcon).start();
+        }
+    }
+
+    @Override
+    protected boolean verifyDrawable(Drawable who) {
+        return who == statusIcon || super.verifyDrawable(who);
+    }
+
+    @Override
+    public void invalidateDrawable(Drawable drawable) {
+        if (drawable == statusIcon) {
+            // Status artwork is drawn in the card's translated, density-scaled canvas.
+            invalidate();
+        } else {
+            super.invalidateDrawable(drawable);
+        }
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
+        if (statusIcon instanceof Animatable) {
+            ((Animatable) statusIcon).stop();
+            statusIcon.setCallback(null);
+        }
         if (isNotch) {
             animate().cancel();
         }
@@ -198,12 +246,16 @@ final class IslandCard extends View {
         float contentWidth = isNotch ? cardWidth - 2 * NOTCH_SHOULDER_DP : cardWidth * 0.94f;
         float available = Math.max(0, contentWidth
                 - 2 * PADDING_DP - iconOffset());
+        if (trailingStatus) {
+            available = Math.max(0, available - tailOffset());
+        }
         paint.setTypeface(titleFace);
         paint.setTextSize(14);
         fittedTitle = TextUtils.ellipsize(title, paint, available, TextUtils.TruncateAt.END);
         paint.setTypeface(bodyFace);
         paint.setTextSize(12);
-        fittedMessage = TextUtils.ellipsize(message, paint, Math.max(0, available - statusOffset()),
+        fittedMessage = TextUtils.ellipsize(message, paint,
+                Math.max(0, available - (trailingStatus ? 0 : statusOffset())),
                 TextUtils.TruncateAt.END);
         messageWidth = paint.measureText(fittedMessage, 0, fittedMessage.length());
     }
@@ -260,7 +312,7 @@ final class IslandCard extends View {
             icon.draw(canvas);
         }
 
-        float textAnchor = statusLayout ? halfWidth - PADDING_DP : left + iconOffset();
+        float textAnchor = statusLayout ? halfWidth - PADDING_DP - tailOffset() : left + iconOffset();
         paint.setTextAlign(statusLayout ? Paint.Align.RIGHT : Paint.Align.LEFT);
         paint.setColor(Color.WHITE);
         paint.setTypeface(titleFace);
@@ -272,7 +324,12 @@ final class IslandCard extends View {
         paint.setTextSize(12);
         paint.setColor(0xffbdc9cf);
         float messageY = fittedTitle.length() == 0 ? centerY + 4 : centerY + 13;
-        if (statusIcon != null && fittedMessage.length() != 0) {
+        if (statusIcon != null && trailingStatus) {
+            int right = Math.round(halfWidth - PADDING_DP);
+            int top = Math.round(centerY - 12);
+            statusIcon.setBounds(right - 24, top, right, top + 24);
+            statusIcon.draw(canvas);
+        } else if (statusIcon != null && fittedMessage.length() != 0) {
             int iconLeft = Math.round(textAnchor - messageWidth - statusOffset());
             int iconTop = Math.round(messageY - 11f);
             statusIcon.setBounds(iconLeft, iconTop, iconLeft + STATUS_ICON_DP, iconTop + STATUS_ICON_DP);
@@ -287,6 +344,10 @@ final class IslandCard extends View {
 
     private int statusOffset() {
         return statusIcon == null ? 0 : STATUS_ICON_DP + STATUS_GAP_DP;
+    }
+
+    private int tailOffset() {
+        return trailingStatus && statusIcon != null ? 31 : 0;
     }
 
 }
