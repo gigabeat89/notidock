@@ -1,6 +1,7 @@
 package local.droplet.poc;
 
 import android.content.ContentResolver;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -11,8 +12,11 @@ import android.util.Log;
 
 final class PencilMonitor {
     private static final String ATTACHED = "pencil_hall_attach_state";
+    private static final String AUX_STATE = "huawei_bt_pencil_aux_state";
     private static final String LEVEL = "huawei_bt_pencil_battery_level";
-    private static final long ACTIVE_CHECK_MS = 400L;
+    private static final long ACTIVE_CHECK_MS = 240L;
+    private static final long HALL_CONFIRM_MS = 150L;
+    private static final long COIL_CONFIRM_MS = 65L;
     private static final long SCREEN_OFF_CHECK_MS = 1500L;
 
     interface OnAttach {
@@ -22,13 +26,16 @@ final class PencilMonitor {
     private final ContentResolver resolver;
     private final PowerManager power;
     private final OnAttach onAttach;
+    private final Runnable onDetach;
     private final Handler main = new Handler(Looper.getMainLooper());
     private HandlerThread readerThread;
+    private ContentObserver observer;
 
-    PencilMonitor(ContentResolver resolver, PowerManager power, OnAttach onAttach) {
+    PencilMonitor(ContentResolver resolver, PowerManager power, OnAttach onAttach, Runnable onDetach) {
         this.resolver = resolver;
         this.power = power;
         this.onAttach = onAttach;
+        this.onDetach = onDetach;
     }
 
     void start() {
@@ -39,33 +46,104 @@ final class PencilMonitor {
         readerThread = reader;
         reader.start();
         Handler worker = new Handler(reader.getLooper());
-        worker.post(new Runnable() {
-            private boolean attached;
-
-            @Override
-            public void run() {
-                if (!power.isInteractive()) {
-                    worker.postDelayed(this, SCREEN_OFF_CHECK_MS);
-                    return;
-                }
-                String state = readAttachment(resolver);
-                if (state != null && attached != "true".equals(state)) {
-                    attached = "true".equals(state);
-                    if (attached) {
-                        int batteryLevel = readBatteryLevel(resolver);
-                        Log.i("DropletPencil", "Attached, battery=" + batteryLevel);
-                        main.post(() -> {
-                            if (readerThread == reader) {
-                                onAttach.show(batteryLevel);
-                            }
-                        });
-                    } else {
-                        Log.i("DropletPencil", "Detached");
-                    }
-                }
-                worker.postDelayed(this, ACTIVE_CHECK_MS);
+        AttachmentReader poll = new AttachmentReader(reader, worker);
+        ContentObserver changes = new ContentObserver(worker) {
+            @Override public void onChange(boolean selfChange) {
+                poll.read();
             }
-        });
+        };
+        try {
+            resolver.registerContentObserver(Settings.Global.getUriFor(ATTACHED), false, changes);
+            observer = changes;
+            resolver.registerContentObserver(Settings.Global.getUriFor(AUX_STATE), false, changes);
+        } catch (SecurityException unavailable) {
+            // Continue polling on Huawei builds that restrict settings observers.
+        }
+        worker.post(poll);
+    }
+
+    private final class AttachmentReader implements Runnable {
+        private final HandlerThread reader;
+        private final Handler worker;
+        private final Runnable confirmAttachment = this::confirm;
+        private boolean confirming;
+        private boolean attached;
+        private boolean pendingDisplay;
+
+        AttachmentReader(HandlerThread reader, Handler worker) {
+            this.reader = reader;
+            this.worker = worker;
+        }
+
+        @Override public void run() {
+            read();
+            worker.postDelayed(this, power.isInteractive() ? ACTIVE_CHECK_MS : SCREEN_OFF_CHECK_MS);
+        }
+
+        void read() {
+            String state = readDockState();
+            boolean coilDetected = "ping".equals(state) || "connected".equals(state);
+            if ("false".equals(state)) {
+                if (confirming) {
+                    confirming = false;
+                    worker.removeCallbacks(confirmAttachment);
+                }
+                if (attached) {
+                    attached = false;
+                    pendingDisplay = false;
+                    Log.i("DropletPencil", "Detached");
+                    deliver(onDetach);
+                }
+            } else if (coilDetected || "true".equals(state)) {
+                if (!attached && !confirming) {
+                    confirming = true;
+                    worker.postDelayed(confirmAttachment, coilDetected ? COIL_CONFIRM_MS : HALL_CONFIRM_MS);
+                }
+                displayWhenInteractive();
+            }
+        }
+
+        private void confirm() {
+            confirming = false;
+            String state = readDockState();
+            if ("ping".equals(state) || "connected".equals(state) || "true".equals(state)) {
+                attached = true;
+                pendingDisplay = true;
+                displayWhenInteractive();
+            }
+        }
+
+        private void displayWhenInteractive() {
+            if (!pendingDisplay || !power.isInteractive()) {
+                return;
+            }
+            pendingDisplay = false;
+            int batteryLevel = readBatteryLevel(resolver);
+            Log.i("DropletPencil", "Attached, battery=" + batteryLevel);
+            deliver(() -> onAttach.show(batteryLevel));
+        }
+
+        private void deliver(Runnable callback) {
+            main.post(() -> {
+                if (readerThread == reader) {
+                    callback.run();
+                }
+            });
+        }
+    }
+
+    private String readDockState() {
+        String hall = readAttachment(resolver);
+        if (!"true".equals(hall)) {
+            return hall;
+        }
+        String auxiliary = readSetting(resolver, AUX_STATE);
+        // The coil handshake (ping) precedes full connection on MatePad.
+        // The hall sensor alone also reports true during charging errors.
+        if ("disconnected".equals(auxiliary)) {
+            return "false";
+        }
+        return auxiliary == null ? hall : auxiliary;
     }
 
     static boolean supportsAttachment(ContentResolver resolver) {
@@ -73,6 +151,10 @@ final class PencilMonitor {
     }
 
     void stop() {
+        if (observer != null) {
+            resolver.unregisterContentObserver(observer);
+            observer = null;
+        }
         if (readerThread != null) {
             readerThread.quitSafely();
             readerThread = null;
@@ -81,12 +163,17 @@ final class PencilMonitor {
     }
 
     private static String readAttachment(ContentResolver resolver) {
+        String state = readSetting(resolver, ATTACHED);
+        return "true".equals(state) || "false".equals(state) ? state : null;
+    }
+
+    private static String readSetting(ContentResolver resolver, String key) {
         // Read the provider directly when Huawei does not deliver change notifications on Home.
-        try (Cursor row = resolver.query(Settings.Global.getUriFor(ATTACHED),
+        try (Cursor row = resolver.query(Settings.Global.getUriFor(key),
                 new String[]{"value"}, null, null, null)) {
             if (row != null && row.moveToFirst()) {
                 String state = row.getString(0);
-                if ("true".equals(state) || "false".equals(state)) {
+                if (state != null) {
                     return state;
                 }
             }
@@ -94,8 +181,7 @@ final class PencilMonitor {
             // Some builds only expose named reads through Settings.Global.
         }
         try {
-            String state = Settings.Global.getString(resolver, ATTACHED);
-            return "true".equals(state) || "false".equals(state) ? state : null;
+            return Settings.Global.getString(resolver, key);
         } catch (SecurityException ignored) {
             return null;
         }

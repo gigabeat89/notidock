@@ -34,36 +34,32 @@ final class MediaPanel {
     static final int CARD_HEIGHT = 176;
     static final int HEADER_HEIGHT = 42;
     static final int RECORDING_HEIGHT = 58;
-    static final int GAP = 5;
 
     private MediaPanel() {}
 
     static void populate(LinearLayout stack, NowPlaying.Snapshot snapshot, int compactWidth) {
-        for (NowPlaying.Track track : snapshot.tracks) {
-            int headerWidth = stack.getChildCount() == 0 ? compactWidth : 0;
-            add(stack, new PlayerCard(stack.getContext(), track, headerWidth), CARD_HEIGHT);
+        Context context = stack.getContext();
+        LinearLayout card;
+        if (snapshot.track != null) {
+            card = new PlayerCard(context, snapshot.track, compactWidth);
+        } else if (snapshot.recording != null) {
+            card = recordingCard(context, snapshot.recording);
+        } else {
+            return;
         }
-        if (snapshot.recording != null) {
-            add(stack, recordingCard(stack.getContext(), snapshot.recording), RECORDING_HEIGHT);
+        if (compactWidth > 0) {
+            // The expanding notch draws the card background as a single shape.
+            card.setBackground(null);
         }
-        if (compactWidth > 0 && stack.getChildCount() > 0) {
-            // The expanding notch draws the top card background as a single shape.
-            stack.getChildAt(0).setBackground(null);
-        }
+        stack.addView(card, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(context, height(snapshot))));
     }
 
     static int height(NowPlaying.Snapshot snapshot) {
-        int count = snapshot.tracks.size() + (snapshot.recording == null ? 0 : 1);
-        return snapshot.tracks.size() * CARD_HEIGHT
-                + (snapshot.recording == null ? 0 : RECORDING_HEIGHT) + Math.max(0, count - 1) * GAP;
-    }
-
-    private static void add(LinearLayout stack, LinearLayout card, int height) {
-        Context context = stack.getContext();
-        LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(context, height));
-        row.topMargin = stack.getChildCount() == 0 ? 0 : dp(context, GAP);
-        stack.addView(card, row);
+        if (snapshot.track != null) {
+            return CARD_HEIGHT;
+        }
+        return snapshot.recording == null ? 0 : RECORDING_HEIGHT;
     }
 
     private static LinearLayout recordingCard(Context context, StatusBarNotification recording) {

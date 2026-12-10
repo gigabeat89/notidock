@@ -17,6 +17,17 @@ public final class IslandNotification {
     private static final Object IN_APP_TAG = new Object();
     private static final Object STATUS_PANEL_TAG = new Object();
     private static Runnable dismissOverlay;
+    private static NotchReceiver notchReceiver;
+
+    public interface NotchReceiver {
+        boolean offer(Context context, Drawable icon, CharSequence title,
+                CharSequence message, Drawable statusIcon);
+    }
+
+    /** Lets the host receive Notch overlays while its own Notch is open. */
+    public static void setNotchReceiver(NotchReceiver receiver) {
+        notchReceiver = receiver;
+    }
 
     private IslandNotification() {}
 
@@ -114,6 +125,10 @@ public final class IslandNotification {
 
     private static boolean showOverlay(Context context, Drawable icon, CharSequence title,
             CharSequence message, Style style, boolean statusLayout, Drawable statusIcon) {
+        if (style == Style.NOTCH && notchReceiver != null
+                && notchReceiver.offer(context, icon, title, message, statusIcon)) {
+            return true;
+        }
         Context app = context.getApplicationContext();
         if (!Settings.canDrawOverlays(app)) {
             return false;

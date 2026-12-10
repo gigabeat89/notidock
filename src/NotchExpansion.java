@@ -9,8 +9,8 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.PathInterpolator;
@@ -25,49 +25,213 @@ final class NotchExpansion extends FrameLayout {
     private final int compactWidth;
     private final int compactHeight;
     private final int expandedWidth;
-    private final int expandedHeight;
-    private final int firstHeight;
+    private final int maxHeight;
+    private final int chipSize;
+    private final int chipLane;
+    private int expandedHeight;
+    private int frameExpandedHeight;
+    private float frameProgress;
+    private float heightProgress;
     private final float density;
-    private final LinearLayout stack;
-    private final ScrollView scroll;
-    private final MediaPanel.PlayerCard player;
+    private LinearLayout stack;
+    private View content;
+    private ScrollView scroll;
+    private MediaPanel.PlayerCard player;
+    private View chip;
+    private ValueAnimator chipMotion;
+    private float chipExtension;
+    private int chipSide = 1;
     private ValueAnimator motion;
     private float progress;
+    private ValueAnimator swapMotion;
+    private View outgoingContent;
+    private View incomingChip;
 
-    NotchExpansion(Context context, LinearLayout stack, int compactWidth, int compactHeight,
-            int expandedWidth, int maxHeight, int firstHeight) {
+    NotchExpansion(Context context, NotchEntry entry, int compactWidth, int compactHeight,
+            int expandedWidth, int maxHeight, int chipLane) {
         super(context);
-        this.stack = stack;
         this.compactWidth = compactWidth;
         this.compactHeight = compactHeight;
         this.expandedWidth = expandedWidth;
-        int stackHeight = measuredStackHeight();
-        expandedHeight = Math.min(stackHeight, maxHeight);
-        this.firstHeight = firstHeight;
+        this.maxHeight = maxHeight;
+        this.chipLane = chipLane;
         density = getResources().getDisplayMetrics().density;
+        chipSize = Math.min(Math.round(44 * density), chipLane);
+        paint.setColor(Color.BLACK);
+        setWillNotDraw(false);
+        setEntry(entry);
+    }
+
+    void setEntry(NotchEntry entry) {
+        finishSwap();
+        if (content != null) {
+            removeView(content);
+        }
+        createContent(entry);
+        frameExpandedHeight = expandedHeight;
+        frameProgress = progress;
+        heightProgress = progress;
+        updateFrame();
+    }
+
+    private void createContent(NotchEntry entry) {
+        stopMorph();
+        stack = new LinearLayout(getContext());
+        stack.setOrientation(LinearLayout.VERTICAL);
+        entry.populate(stack, compactWidth);
         player = stack.getChildAt(0) instanceof MediaPanel.PlayerCard
                 ? (MediaPanel.PlayerCard) stack.getChildAt(0) : null;
-        paint.setColor(Color.BLACK);
-
-        View content = stack;
-        if (expandedHeight < stackHeight) {
-            scroll = new ScrollView(context);
+        int cardHeight = Math.round(entry.height() * density);
+        expandedHeight = Math.min(cardHeight, maxHeight);
+        content = stack;
+        scroll = null;
+        if (cardHeight > maxHeight) {
+            scroll = new ScrollView(getContext());
             scroll.addView(stack);
             content = scroll;
-        } else {
-            scroll = null;
         }
-        setWillNotDraw(false);
-        // Keep the content at its final size, centered even inside the smaller window.
-        addView(content, new LayoutParams(expandedWidth, expandedHeight,
+        addView(content, 0, new LayoutParams(expandedWidth, expandedHeight,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL));
-        setProgress(0f);
+        setProgress(entry.expanded ? 1f : 0f);
     }
 
-    @Override public boolean onInterceptTouchEvent(MotionEvent event) {
-        // The compact card passes touch to the overlay even if its stack can scroll when open.
-        return !controlsReady() || super.onInterceptTouchEvent(event);
+    void setChip(NotchEntry entry, boolean left, Runnable tap) {
+        finishSwap();
+        stopChipMotion();
+        if (chip != null) {
+            removeView(chip);
+        }
+        createChip(entry, left, tap);
+        chip.setVisibility(INVISIBLE);
+        chip.setClickable(false);
+        animateChipTo(chipSide * chipLane, () -> chip.setClickable(true));
     }
+
+    private void createChip(NotchEntry entry, boolean left, Runnable tap) {
+        chipSide = left ? -1 : 1;
+        chip = entry.chip(getContext());
+        chip.setContentDescription("Show " + entry.label());
+        chip.setOnClickListener(view -> tap.run());
+        LayoutParams layout = new LayoutParams(chipSize, chipSize, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        layout.topMargin = (compactHeight - chipSize) / 2;
+        addView(chip, layout);
+    }
+
+    void swap(NotchEntry entry, NotchEntry previous, boolean left, Runnable tap, Runnable finish) {
+        float chipStartX = chip.getTranslationX();
+        float contentStartX = content.getTranslationX();
+        stopChipMotion();
+        outgoingContent = content;
+        outgoingContent.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        incomingChip = chip;
+        incomingChip.setClickable(false);
+        incomingChip.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        createContent(entry);
+        createChip(previous, left, tap);
+        float contentEndX = contentOffset();
+        float chipEndX = chipTargetX();
+        chip.setAlpha(0f);
+        content.setAlpha(0f);
+
+        int slideDuration = 340;
+        int collapseDuration = heightProgress > 0f ? 170 : 0;
+        float heightStart = heightProgress;
+        swapMotion = ValueAnimator.ofFloat(0f, slideDuration + collapseDuration);
+        swapMotion.setDuration(slideDuration + collapseDuration);
+        swapMotion.setInterpolator(input -> input);
+        swapMotion.addUpdateListener(frame -> {
+            float elapsed = (float) frame.getAnimatedValue();
+            float amount = easing.getInterpolation(Math.min(1f, elapsed / slideDuration));
+            outgoingContent.setTranslationX(lerp(contentStartX, chipEndX, amount * 0.53f));
+            outgoingContent.setScaleX(1f - 0.18f * amount);
+            outgoingContent.setScaleY(1f - 0.18f * amount);
+            outgoingContent.setAlpha(1f - Math.min(1f, amount * 1.65f));
+
+            incomingChip.setTranslationX(lerp(chipStartX, contentEndX, amount));
+            incomingChip.setScaleX(1f + 0.35f * amount);
+            incomingChip.setScaleY(1f + 0.35f * amount);
+            incomingChip.setAlpha(1f - Math.min(1f, amount * 1.55f));
+
+            content.setTranslationX(lerp(contentEndX, chipStartX, 0.34f * (1f - amount)));
+            content.setAlpha(Math.max(0f, (amount - 0.24f) / 0.76f));
+            chip.setTranslationX(lerp(contentStartX, chipEndX, 0.58f + 0.42f * amount));
+            chip.setAlpha(Math.max(0f, (amount - 0.22f) / 0.78f));
+            if (collapseDuration > 0 && elapsed >= slideDuration) {
+                float shrink = easing.getInterpolation((elapsed - slideDuration) / collapseDuration);
+                heightProgress = lerp(heightStart, 0f, shrink);
+                rebuildOutline();
+                invalidate();
+            }
+        });
+        swapMotion.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animator) {
+                swapMotion = null;
+                clearSwapViews();
+                finish.run();
+            }
+        });
+        swapMotion.start();
+    }
+
+    boolean isSwapping() {
+        return swapMotion != null;
+    }
+
+    private void finishSwap() {
+        if (swapMotion != null) {
+            // End at the final frame before applying a newer notification or dismissal.
+            swapMotion.end();
+        }
+    }
+
+    private void clearSwapViews() {
+        removeView(outgoingContent);
+        removeView(incomingChip);
+        outgoingContent = null;
+        incomingChip = null;
+        content.setAlpha(1f);
+        chip.setAlpha(1f);
+        updateFrame();
+    }
+
+    void clearChip() {
+        finishSwap();
+        if (chip == null) {
+            return;
+        }
+        chip.setClickable(false);
+        animateChipTo(0f, () -> {
+            removeView(chip);
+            chip = null;
+        });
+    }
+
+    private void animateChipTo(float target, Runnable finish) {
+        stopChipMotion();
+        chipMotion = ValueAnimator.ofFloat(chipExtension, target);
+        chipMotion.setDuration(220);
+        chipMotion.setInterpolator(easing);
+        chipMotion.addUpdateListener(frame -> {
+            chipExtension = (float) frame.getAnimatedValue();
+            float reveal = Math.abs(chipExtension) / chipLane;
+            chip.setVisibility(reveal > 0f ? VISIBLE : INVISIBLE);
+            chip.setAlpha(reveal);
+            updateFrame();
+        });
+        chipMotion.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animator) {
+                chipMotion = null;
+                if (finish != null) {
+                    finish.run();
+                }
+            }
+        });
+        chipMotion.start();
+    }
+
+    MediaPanel.PlayerCard player() { return player; }
+
+    int windowWidth() { return expandedWidth + 2 * chipLane; }
 
     void reveal(boolean handoff) {
         setTranslationY(-compactHeight);
@@ -75,16 +239,25 @@ final class NotchExpansion extends FrameLayout {
                 .setInterpolator(new DecelerateInterpolator(1.5f)).start();
     }
 
-    int expandedWidth() { return expandedWidth; }
-
     int expandedHeight() { return expandedHeight; }
 
     void expand() {
+        frameExpandedHeight = expandedHeight;
         morphTo(1f, 420, null);
     }
 
     void dismiss(Runnable finish) {
-        if (progress > 0f) {
+        finishSwap();
+        if (chipExtension != 0f) {
+            animateChipTo(0f, () -> collapseAndSlide(finish));
+        } else {
+            stopChipMotion();
+            collapseAndSlide(finish);
+        }
+    }
+
+    private void collapseAndSlide(Runnable finish) {
+        if (progress > 0f || frameProgress > 0f || heightProgress > 0f) {
             morphTo(0f, 340, () -> slideAway(finish));
         } else {
             stopMorph();
@@ -96,25 +269,24 @@ final class NotchExpansion extends FrameLayout {
         return progress == 1f && motion == null;
     }
 
-    private int measuredStackHeight() {
-        int height = 0;
-        for (int i = 0; i < stack.getChildCount(); i++) {
-            LinearLayout.LayoutParams row = (LinearLayout.LayoutParams) stack.getChildAt(i).getLayoutParams();
-            height += row.height + row.topMargin;
-        }
-        return height;
-    }
-
     private void morphTo(float target, long duration, Runnable finish) {
         stopMorph();
         float start = progress;
+        float frameStart = frameProgress;
+        float heightStart = heightProgress;
         int scrollStart = scroll == null ? 0 : scroll.getScrollY();
-        motion = ValueAnimator.ofFloat(start, target);
-        motion.setDuration(Math.round(duration * Math.abs(target - start)));
+        motion = ValueAnimator.ofFloat(0f, 1f);
+        float maxTravel = Math.max(Math.abs(target - start),
+                Math.max(Math.abs(target - frameStart), Math.abs(target - heightStart)));
+        motion.setDuration(Math.round(duration * maxTravel));
         motion.setInterpolator(easing);
         motion.addUpdateListener(frame -> {
-            setProgress((float) frame.getAnimatedValue());
-            if (scrollStart > 0 && target == 0f) {
+            float amount = (float) frame.getAnimatedValue();
+            frameProgress = lerp(frameStart, target, amount);
+            heightProgress = lerp(heightStart, target, amount);
+            setProgress(lerp(start, target, amount));
+            updateFrame();
+            if (scrollStart > 0 && start > 0f && target == 0f) {
                 scroll.scrollTo(0, Math.round(scrollStart * progress / start));
             }
         });
@@ -146,18 +318,20 @@ final class NotchExpansion extends FrameLayout {
                     * (1f - progress);
             player.setExpansion(inset, offset, reveal, progress == 1f);
         } else {
-            LinearLayout recording = (LinearLayout) stack.getChildAt(0);
-            recording.getChildAt(0).setTranslationX(inset);
-            if (recording.getChildCount() > 1) {
-                recording.getChildAt(1).setTranslationX(-inset);
+            View row = stack.getChildAt(0);
+            row.setTranslationX(inset);
+            ViewGroup.LayoutParams layout = row.getLayoutParams();
+            if (layout.width != compactWidth) {
+                layout.width = compactWidth;
+                row.setLayoutParams(layout);
             }
         }
-        for (int i = 1; i < stack.getChildCount(); i++) {
-            View row = stack.getChildAt(i);
-            row.setAlpha(reveal);
-            row.setVisibility(reveal > 0f ? VISIBLE : INVISIBLE);
-            row.setImportantForAccessibility(progress == 1f ? IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                    : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    }
+
+    private void updateFrame() {
+        content.setTranslationX(contentOffset());
+        if (chip != null) {
+            chip.setTranslationX(chipTargetX());
         }
         rebuildOutline();
         invalidate();
@@ -167,24 +341,50 @@ final class NotchExpansion extends FrameLayout {
         rebuildOutline();
     }
 
+    // The extension belongs to the frame. A swap only moves the content into the other lane.
+    private float contentOffset() {
+        return (chipExtension - chipSide * Math.abs(chipExtension)) / 2f;
+    }
+
+    private float chipTargetX() {
+        return contentOffset() + chipSide * (primaryHalfWidth()
+                + Math.abs(chipExtension) / 2f - 2f * density);
+    }
+
+    private float primaryHalfWidth() {
+        return lerp(compactWidth, expandedWidth, frameProgress) / 2f;
+    }
+
+    private float visibleHeight() {
+        return lerp(compactHeight, frameExpandedHeight, heightProgress);
+    }
+
+    private float leftEdge() {
+        return getWidth() / 2f - primaryHalfWidth() + Math.min(0f, chipExtension);
+    }
+
+    private float rightEdge() {
+        return getWidth() / 2f + primaryHalfWidth() + Math.max(0f, chipExtension);
+    }
+
     private void rebuildOutline() {
-        float center = getWidth() / 2f;
-        float halfWidth = interpolate(compactWidth, expandedWidth) / 2f;
-        float bottom = interpolate(compactHeight, firstHeight);
-        float inner = halfWidth - 5f * density;
-        float corner = interpolate(18f, 23f) * density;
+        float left = leftEdge();
+        float right = rightEdge();
+        float bottom = visibleHeight();
+        float innerLeft = left + 5f * density;
+        float innerRight = right - 5f * density;
+        float corner = lerp(18f, 23f, heightProgress) * density;
         float lip = 9f * density;
         outline.reset();
-        outline.moveTo(center - halfWidth, 0f);
-        outline.lineTo(center + halfWidth, 0f);
-        outline.cubicTo(center + inner + density, 0f, center + inner, 4f * density, center + inner, lip);
-        outline.lineTo(center + inner, bottom - corner);
-        outline.quadTo(center + inner, bottom, center + inner - corner, bottom);
-        outline.lineTo(center - inner + corner, bottom);
-        outline.quadTo(center - inner, bottom, center - inner, bottom - corner);
-        outline.lineTo(center - inner, lip);
-        outline.cubicTo(center - inner, 4f * density, center - inner - density, 0f,
-                center - halfWidth, 0f);
+        outline.moveTo(left, 0f);
+        outline.lineTo(right, 0f);
+        outline.cubicTo(innerRight + density, 0f, innerRight, 4f * density, innerRight, lip);
+        outline.lineTo(innerRight, bottom - corner);
+        outline.quadTo(innerRight, bottom, innerRight - corner, bottom);
+        outline.lineTo(innerLeft + corner, bottom);
+        outline.quadTo(innerLeft, bottom, innerLeft, bottom - corner);
+        outline.lineTo(innerLeft, lip);
+        outline.cubicTo(innerLeft, 4f * density, innerLeft - density, 0f, left, 0f);
         outline.close();
     }
 
@@ -194,18 +394,29 @@ final class NotchExpansion extends FrameLayout {
 
     @Override protected void dispatchDraw(Canvas canvas) {
         int save = canvas.save();
-        float halfWidth = interpolate(compactWidth, expandedWidth) / 2f;
-        float center = getWidth() / 2f;
-        canvas.clipRect(center - halfWidth, 0, center + halfWidth,
-                interpolate(compactHeight, expandedHeight));
+        canvas.clipRect(leftEdge(), 0, rightEdge(), visibleHeight());
         super.dispatchDraw(canvas);
         canvas.restoreToCount(save);
     }
 
     @Override protected void onDetachedFromWindow() {
         stopMorph();
+        stopChipMotion();
+        if (swapMotion != null) {
+            swapMotion.removeAllListeners();
+            swapMotion.cancel();
+            swapMotion = null;
+        }
         animate().cancel();
         super.onDetachedFromWindow();
+    }
+
+    private void stopChipMotion() {
+        if (chipMotion != null) {
+            chipMotion.removeAllListeners();
+            chipMotion.cancel();
+            chipMotion = null;
+        }
     }
 
     private void stopMorph() {
@@ -216,7 +427,7 @@ final class NotchExpansion extends FrameLayout {
         }
     }
 
-    private float interpolate(float start, float end) {
-        return start + (end - start) * progress;
+    private static float lerp(float start, float end, float fraction) {
+        return start + (end - start) * fraction;
     }
 }

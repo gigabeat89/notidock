@@ -1,6 +1,5 @@
 package local.droplet.poc;
 
-import android.app.Notification;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -16,12 +15,28 @@ import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.text.TextUtils;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 public final class NowPlaying extends NotificationListenerService {
     private static NowPlaying connected;
+    private String recordingKey;
+
+    @Override
+    public void onNotificationPosted(StatusBarNotification item) {
+        if (isRecording(item) && !item.getKey().equals(recordingKey)) {
+            recordingKey = item.getKey();
+            StatusBarGestureService.offer(new NotchEntry(new Snapshot(null, true, item)));
+        }
+    }
+
+    @Override
+    public void onNotificationRemoved(StatusBarNotification item) {
+        if (item.getKey().equals(recordingKey)) {
+            recordingKey = null;
+        }
+    }
 
     @Override
     public void onListenerConnected() {
@@ -61,54 +76,52 @@ public final class NowPlaying extends NotificationListenerService {
     }
 
     static final class Snapshot {
-        final List<Track> tracks = new ArrayList<>();
+        final Track track;
         final boolean hasAccess;
         final StatusBarNotification recording;
 
-        Snapshot(boolean hasAccess, StatusBarNotification recording) {
+        Snapshot(Track track, boolean hasAccess, StatusBarNotification recording) {
+            this.track = track;
             this.hasAccess = hasAccess;
             this.recording = recording;
         }
 
         Track summary() {
-            if (!tracks.isEmpty()) {
-                return tracks.get(0);
+            if (track != null) {
+                return track;
             }
             return new Track(null, false, null, "Now Playing",
                     hasAccess ? "Nothing is playing" : "Enable Notification access in Droplet", 0);
         }
     }
 
-    static Snapshot current(Context context) {
+    static Snapshot current(Context context, Map<String, Long> lastOpened) {
         List<MediaController> sessions = sessions(context);
-        Snapshot snapshot = new Snapshot(sessions != null, recording());
-        if (sessions == null) {
-            return snapshot;
-        }
-        List<Track> paused = new ArrayList<>();
-        List<String> packages = new ArrayList<>();
+        Track track = sessions == null ? null : selectTrack(context, sessions, lastOpened);
+        return new Snapshot(track, sessions != null, track == null ? recording() : null);
+    }
+
+    private static Track selectTrack(Context context, List<MediaController> sessions,
+            Map<String, Long> lastOpened) {
+        MediaController latest = null;
+        long latestUse = Long.MIN_VALUE;
         for (MediaController session : sessions) {
             PlaybackState state = session.getPlaybackState();
-            if (!isPlaying(state) && (state == null || state.getState() != PlaybackState.STATE_PAUSED
-                    || session.getMetadata() == null)) {
+            if (isPlaying(state)) {
+                return describe(context, session, true);
+            }
+            if (state == null || state.getState() != PlaybackState.STATE_PAUSED
+                    || session.getMetadata() == null) {
                 continue;
             }
-            if (isPlaying(state)) {
-                if (!packages.contains(session.getPackageName())) {
-                    packages.add(session.getPackageName());
-                    snapshot.tracks.add(describe(context, session, true));
-                }
-            } else {
-                paused.add(describe(context, session, false));
+            long lastUse = lastOpened.getOrDefault(session.getPackageName(),
+                    state.getLastPositionUpdateTime());
+            if (lastUse > latestUse) {
+                latest = session;
+                latestUse = lastUse;
             }
         }
-        for (Track track : paused) {
-            if (!packages.contains(track.session.getPackageName())) {
-                packages.add(track.session.getPackageName());
-                snapshot.tracks.add(track);
-            }
-        }
-        return snapshot;
+        return latest == null ? null : describe(context, latest, false);
     }
 
     static Track playingFrom(Context context, String packageName) {
@@ -174,19 +187,22 @@ public final class NowPlaying extends NotificationListenerService {
             return null;
         }
         for (StatusBarNotification item : active) {
-            String sender = item.getPackageName();
-            Notification notification = item.getNotification();
-            if (!item.isOngoing()) {
-                continue;
-            }
-            String channel = notification.getChannelId();
-            boolean systemRecorder = "com.android.systemui".equals(sender) && channel != null
-                    && channel.toLowerCase(Locale.ROOT).replace("_", "").contains("screenrec");
-            if ("com.huawei.screenrecorder".equals(sender) || systemRecorder) {
+            if (isRecording(item)) {
                 return item;
             }
         }
         return null;
+    }
+
+    private static boolean isRecording(StatusBarNotification item) {
+        if (!item.isOngoing()) {
+            return false;
+        }
+        String sender = item.getPackageName();
+        String channel = item.getNotification().getChannelId();
+        return "com.huawei.screenrecorder".equals(sender)
+                || ("com.android.systemui".equals(sender) && channel != null
+                && channel.toLowerCase(Locale.ROOT).replace("_", "").contains("screenrec"));
     }
 
     private static String appLabel(Context context, String packageName) {

@@ -18,6 +18,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -32,6 +33,9 @@ import android.widget.Toast;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.FrameLayout;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import local.droplet.island.IslandNotification;
 
 public final class StatusBarGestureService extends AccessibilityService {
@@ -40,14 +44,20 @@ public final class StatusBarGestureService extends AccessibilityService {
     private static final int PANEL_WIDTH_DP = 300;
     private static final int NOTCH_HEIGHT_DP = 58;
     private static final int ISLAND_HEIGHT_DP = 78;
-    private static final long NOTCH_IDLE_MS = 4000L;
-    private static final long HANDOFF_IDLE_MS = 2550L;
+    private static final long NOTCH_IDLE_MS = 5000L;
+    private static final long HANDOFF_IDLE_MS = 3550L;
+
+    private static StatusBarGestureService connected;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable idleDismiss = () -> closePanel("Idle timeout");
     private WindowManager windows;
     private FrameLayout surface;
     private NotchExpansion mediaNotch;
+    private NotchEntry primaryEntry;
+    private NotchEntry secondaryEntry;
+    private boolean secondaryOnLeft;
+    private NotchEntry pendingPencil;
     private LinearLayout mediaCards;
     private MusicAppTransition musicTransition;
     private boolean open;
@@ -55,12 +65,64 @@ public final class StatusBarGestureService extends AccessibilityService {
     private boolean handoff;
     private boolean canExpand;
     private String foregroundApp;
+    private final Map<String, Long> lastOpened = new HashMap<>();
     private boolean notch;
     private boolean closing;
     private boolean listeningForScreen;
     private float downX;
     private float downY;
     private boolean singlePointer;
+
+    static boolean offer(NotchEntry entry) {
+        return connected != null && connected.offerEntry(entry);
+    }
+
+    static boolean showPencil(int batteryLevel) {
+        return connected != null && connected.showPencilEntry(new NotchEntry(batteryLevel));
+    }
+
+    static void pencilDetached() {
+        if (connected != null) {
+            connected.removePencilEntry();
+        }
+    }
+
+    private boolean showPencilEntry(NotchEntry entry) {
+        if (MainActivity.selectedStyle(this) != IslandNotification.Style.NOTCH
+                || surface == null || getSystemService(KeyguardManager.class).isKeyguardLocked()) {
+            return false;
+        }
+        if (closing) {
+            pendingPencil = entry;
+            return true;
+        }
+        if (open) {
+            return offerEntry(entry);
+        }
+        return showPanel(null, entry);
+    }
+
+    private void removePencilEntry() {
+        pendingPencil = null;
+        if (closing || mediaNotch == null) {
+            return;
+        }
+        if (secondaryEntry != null && NotchEntry.PENCIL.equals(secondaryEntry.key)) {
+            secondaryEntry = null;
+            mediaNotch.clearChip();
+        }
+        if (NotchEntry.PENCIL.equals(primaryEntry.key)) {
+            if (secondaryEntry == null) {
+                closePanel("Pencil detached");
+            } else {
+                primaryEntry = secondaryEntry;
+                secondaryEntry = null;
+                displayPrimary();
+                mediaNotch.clearChip();
+                restartIdleTimeout();
+            }
+        }
+    }
 
     private final BroadcastReceiver screen = new BroadcastReceiver() {
         @Override
@@ -76,6 +138,9 @@ public final class StatusBarGestureService extends AccessibilityService {
     @Override
     protected void onServiceConnected() {
         windows = getSystemService(WindowManager.class);
+        connected = this;
+        IslandNotification.setNotchReceiver((context, icon, title, message, statusIcon) ->
+                offerEntry(new NotchEntry(context.getPackageName(), icon, title, message, statusIcon)));
         if (!listeningForScreen) {
             IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
             filter.addAction(Intent.ACTION_SCREEN_ON);
@@ -106,18 +171,25 @@ public final class StatusBarGestureService extends AccessibilityService {
         }
         String previous = foregroundApp;
         foregroundApp = pkg;
-        if (previous == null || previous.equals(pkg) || open || surface == null) {
+        if (!pkg.equals(previous)) {
+            lastOpened.put(pkg, SystemClock.elapsedRealtime());
+        }
+        if (previous == null || previous.equals(pkg) || surface == null) {
             return;
         }
         main.postDelayed(() -> {
-            if (!pkg.equals(foregroundApp) || open || surface == null
+            if (!pkg.equals(foregroundApp) || surface == null
                     || MainActivity.selectedStyle(this) != IslandNotification.Style.NOTCH) {
                 return;
             }
             NowPlaying.Track track = NowPlaying.playingFrom(this, previous);
             if (track != null) {
-                showPanel(track);
-                log("Media handoff");
+                if (!open) {
+                    showPanel(track);
+                    log("Media handoff");
+                } else {
+                    offerEntry(new NotchEntry(new NowPlaying.Snapshot(track, true, null)));
+                }
             }
         }, 120);
     }
@@ -127,6 +199,10 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        if (connected == this) {
+            connected = null;
+            IslandNotification.setNotchReceiver(null);
+        }
         main.removeCallbacksAndMessages(null);
         removeSurface();
         if (listeningForScreen) {
@@ -151,48 +227,106 @@ public final class StatusBarGestureService extends AccessibilityService {
     }
 
     private void showPanel(NowPlaying.Track departingTrack) {
+        showPanel(departingTrack, null);
+    }
+
+    private boolean showPanel(NowPlaying.Track departingTrack, NotchEntry pencilEntry) {
         removeSurface();
         IslandNotification.Style style = MainActivity.selectedStyle(this);
-        NowPlaying.Snapshot snapshot = NowPlaying.current(this);
-        NowPlaying.Track track = departingTrack == null ? snapshot.summary() : departingTrack;
+        NowPlaying.Snapshot snapshot = pencilEntry != null ? null : departingTrack == null
+                ? NowPlaying.current(this, lastOpened)
+                : new NowPlaying.Snapshot(departingTrack, true, null);
         FrameLayout panel = newSurface("Droplet. Tap for controls or swipe down for system notifications.");
         int height = style == IslandNotification.Style.NOTCH ? NOTCH_HEIGHT_DP : ISLAND_HEIGHT_DP;
         notch = style == IslandNotification.Style.NOTCH;
-        canExpand = track.session != null || snapshot.recording != null;
-        if (notch && canExpand) {
-            if (departingTrack != null) {
-                snapshot.tracks.removeIf(item ->
-                        item.session.getPackageName().equals(departingTrack.session.getPackageName()));
-                snapshot.tracks.add(0, departingTrack);
-            }
-            int expandedWidth = Math.min(dp(398), getResources().getDisplayMetrics().widthPixels);
-            mediaCards = mediaStack(snapshot, panelWidth());
-            int firstHeight = snapshot.tracks.isEmpty() ? MediaPanel.RECORDING_HEIGHT : MediaPanel.CARD_HEIGHT;
-            mediaNotch = new NotchExpansion(this, mediaCards, panelWidth(), dp(NOTCH_HEIGHT_DP),
-                    expandedWidth, maximumPanelHeight(), dp(firstHeight));
+        if (notch) {
+            primaryEntry = pencilEntry == null ? new NotchEntry(snapshot) : pencilEntry;
+            canExpand = primaryEntry.canExpand();
+            int displayWidth = getResources().getDisplayMetrics().widthPixels;
+            int lane = Math.min(dp(64), displayWidth / 7);
+            int expandedWidth = Math.min(dp(398), displayWidth - 2 * lane);
+            mediaNotch = new NotchExpansion(this, primaryEntry, Math.min(panelWidth(), expandedWidth),
+                    dp(NOTCH_HEIGHT_DP), expandedWidth, maximumPanelHeight(), lane);
             panel.addView(mediaNotch, new FrameLayout.LayoutParams(-1, -1));
         }
-        // Start at the final width so WindowManager never shifts the notch while growing it.
-        int windowWidth = mediaNotch == null ? panelWidth() : mediaNotch.expandedWidth();
+        // Reserve both sides up front to keep the primary card centered during a swap.
+        int windowWidth = mediaNotch == null ? panelWidth() : mediaNotch.windowWidth();
         if (!addSurface(panel, windowWidth, height)) {
             showHandle();
-            return;
+            return false;
         }
         open = true;
-        handoff = departingTrack != null;
-        log("Panel opened");
-        CharSequence title = snapshot.tracks.isEmpty() && snapshot.recording != null && departingTrack == null
-                ? "Screen recording" : track.title;
-        CharSequence detail = snapshot.tracks.isEmpty() && snapshot.recording != null && departingTrack == null
-                ? "Tap for recording status" : track.detail;
+        handoff = departingTrack != null || pencilEntry != null;
+        log(pencilEntry == null ? "Panel opened" : "Pencil panel opened");
         if (mediaNotch != null) {
             mediaNotch.reveal(handoff);
         } else {
+            NowPlaying.Track track = snapshot.summary();
+            canExpand = track.session != null || snapshot.recording != null;
+            CharSequence title = snapshot.recording != null ? "Screen recording" : track.title;
+            CharSequence detail = snapshot.recording != null ? "Tap for recording status" : track.detail;
             IslandNotification.showMediaPanel(panel,
                     track.artwork == null ? getDrawable(R.drawable.ic_now_playing) : track.artwork,
                     title, detail, track.playing ? new PlayingEqualizer() : null, style, handoff);
         }
         restartIdleTimeout();
+        return true;
+    }
+
+    private boolean offerEntry(NotchEntry entry) {
+        if (!open || closing || mediaNotch == null) {
+            return false;
+        }
+        if (primaryEntry.key.equals(entry.key)) {
+            if (NotchEntry.PENCIL.equals(entry.key)) {
+                primaryEntry = entry;
+                displayPrimary();
+                restartIdleTimeout();
+            }
+            return true;
+        }
+        secondaryEntry = entry;
+        secondaryOnLeft = false;
+        mediaNotch.setChip(entry, secondaryOnLeft, this::swapEntries);
+        handoff = false;
+        restartIdleTimeout();
+        log("Secondary card: " + entry.key);
+        return true;
+    }
+
+    private void swapEntries() {
+        if (closing || mediaNotch == null || mediaNotch.isSwapping() || secondaryEntry == null) {
+            return;
+        }
+        NotchEntry outgoing = primaryEntry;
+        outgoing.expanded = false;
+        primaryEntry = secondaryEntry;
+        primaryEntry.expanded = false;
+        secondaryEntry = outgoing;
+        secondaryOnLeft = !secondaryOnLeft;
+        expanded = false;
+        canExpand = primaryEntry.canExpand();
+        mediaNotch.swap(primaryEntry, outgoing, secondaryOnLeft, this::swapEntries,
+                () -> resizeNotch(dp(NOTCH_HEIGHT_DP)));
+        surface.setContentDescription(primaryEntry.label());
+        restartIdleTimeout();
+        log("Primary card: " + primaryEntry.key + ", secondary side=" + (secondaryOnLeft ? "left" : "right"));
+    }
+
+    private void displayPrimary() {
+        expanded = primaryEntry.expanded;
+        canExpand = primaryEntry.canExpand();
+        mediaNotch.setEntry(primaryEntry);
+        resizeNotch(expanded ? mediaNotch.expandedHeight() : dp(NOTCH_HEIGHT_DP));
+        surface.setContentDescription(primaryEntry.label());
+    }
+
+    private void resizeNotch(int height) {
+        WindowManager.LayoutParams layout = (WindowManager.LayoutParams) surface.getLayoutParams();
+        if (layout.height != height) {
+            layout.height = height;
+            windows.updateViewLayout(surface, layout);
+        }
     }
 
     private LinearLayout mediaStack(NowPlaying.Snapshot snapshot, int compactWidth) {
@@ -211,7 +345,7 @@ public final class StatusBarGestureService extends AccessibilityService {
         if (mediaNotch != null) {
             expandNotch();
         } else {
-            NowPlaying.Snapshot snapshot = NowPlaying.current(this);
+            NowPlaying.Snapshot snapshot = NowPlaying.current(this, lastOpened);
             int contentHeight = MediaPanel.height(snapshot);
             if (contentHeight == 0) {
                 closePanel("No active cards");
@@ -250,16 +384,13 @@ public final class StatusBarGestureService extends AccessibilityService {
     private void expandNotch() {
         FrameLayout panel = surface;
         NotchExpansion expansion = mediaNotch;
-        WindowManager.LayoutParams layout = (WindowManager.LayoutParams) panel.getLayoutParams();
-        if (layout.height != expansion.expandedHeight()) {
-            layout.height = expansion.expandedHeight();
-            windows.updateViewLayout(panel, layout);
-        }
+        primaryEntry.expanded = true;
+        resizeNotch(expansion.expandedHeight());
         panel.setContentDescription("Droplet controls");
         panel.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
                 panel.getViewTreeObserver().removeOnPreDrawListener(this);
-                if (surface == panel && !closing) {
+                if (surface == panel && !closing && expanded) {
                     expansion.expand();
                 }
                 return true;
@@ -268,8 +399,15 @@ public final class StatusBarGestureService extends AccessibilityService {
     }
 
     private MediaPanel.PlayerCard playerAt(MotionEvent event) {
-        if (!expanded || closing || mediaCards == null
-                || (mediaNotch != null && !mediaNotch.controlsReady())) {
+        if (!expanded || closing) {
+            return null;
+        }
+        if (mediaNotch != null) {
+            MediaPanel.PlayerCard player = mediaNotch.player();
+            return mediaNotch.controlsReady() && player != null
+                    && player.canOpenAt(event.getRawX(), event.getRawY()) ? player : null;
+        }
+        if (mediaCards == null) {
             return null;
         }
         for (int i = 0; i < mediaCards.getChildCount(); i++) {
@@ -303,7 +441,7 @@ public final class StatusBarGestureService extends AccessibilityService {
         FrameLayout panel = surface;
         Runnable finish = () -> {
             if (surface == panel) {
-                showHandle();
+                showAfterClose();
             }
         };
         Runnable launch = () -> {
@@ -413,6 +551,9 @@ public final class StatusBarGestureService extends AccessibilityService {
 
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
                 int action = event.getActionMasked();
+                if (mediaNotch != null && mediaNotch.isSwapping()) {
+                    return true;
+                }
                 if (action == MotionEvent.ACTION_DOWN) {
                     gestureX = event.getRawX();
                     gestureY = event.getRawY();
@@ -554,7 +695,7 @@ public final class StatusBarGestureService extends AccessibilityService {
         FrameLayout panel = surface;
         Runnable finish = () -> {
             if (surface == panel) {
-                showHandle();
+                showAfterClose();
                 log("Panel closed: " + reason);
             }
         };
@@ -565,6 +706,15 @@ public final class StatusBarGestureService extends AccessibilityService {
                     .withEndAction(finish).start();
         } else {
             IslandNotification.hideStatusPanel(panel, finish);
+        }
+    }
+
+    private void showAfterClose() {
+        NotchEntry pencilEntry = pendingPencil;
+        if (pencilEntry != null && MainActivity.selectedStyle(this) == IslandNotification.Style.NOTCH) {
+            showPanel(null, pencilEntry);
+        } else {
+            showHandle();
         }
     }
 
@@ -619,6 +769,10 @@ public final class StatusBarGestureService extends AccessibilityService {
         notch = false;
         closing = false;
         mediaNotch = null;
+        primaryEntry = null;
+        secondaryEntry = null;
+        secondaryOnLeft = false;
+        pendingPencil = null;
         mediaCards = null;
         removeMusicTransition();
         if (surface != null) {

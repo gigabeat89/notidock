@@ -28,7 +28,7 @@ public final class PencilWatchService extends Service {
     public void onCreate() {
         super.onCreate();
         monitor = new PencilMonitor(getContentResolver(), getSystemService(PowerManager.class),
-                this::showPencilCharge);
+                this::showPencilCharge, StatusBarGestureService::pencilDetached);
     }
 
     @Override
@@ -74,6 +74,9 @@ public final class PencilWatchService extends Service {
     }
 
     private void showPencilCharge(int batteryLevel) {
+        if (StatusBarGestureService.showPencil(batteryLevel)) {
+            return;
+        }
         boolean hasBatteryLevel = batteryLevel >= 0 && batteryLevel <= 100;
         String message = hasBatteryLevel
                 ? "Charging  ·  " + batteryLevel + "%" : "Attached to the tablet";
