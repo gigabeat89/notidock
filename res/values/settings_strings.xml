@@ -68,10 +68,6 @@
     <string name="shizuku_unavailable">Shizuku is unavailable. Start it and try again.</string>
     <string name="settings_unavailable">This setting is unavailable on this device.</string>
     <string name="sample_charging">Charging  ·  100%</string>
-    <string name="wifi_direct_detail">Connection cards from AutoWiFi+.</string>
-    <string name="wifi_connected">Connected</string>
-    <string name="wifi_disconnected">Disconnected</string>
-    <string name="wifi_not_installed">Not installed</string>
     <string name="back">Back</string>
     <string name="app_version">Version %1$s</string>
     <string name="check_updates">Check for updates</string>

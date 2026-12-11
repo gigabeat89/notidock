@@ -68,10 +68,6 @@
     <string name="shizuku_unavailable">ใช้งาน Shizuku ไม่ได้ เริ่มบริการแล้วลองใหม่</string>
     <string name="settings_unavailable">อุปกรณ์นี้ไม่มีหน้าตั้งค่านี้</string>
     <string name="sample_charging">กำลังชาร์จ  ·  100%</string>
-    <string name="wifi_direct_detail">การ์ดสถานะการเชื่อมต่อจาก AutoWiFi+</string>
-    <string name="wifi_connected">เชื่อมต่อแล้ว</string>
-    <string name="wifi_disconnected">ไม่ได้เชื่อมต่อ</string>
-    <string name="wifi_not_installed">ยังไม่ติดตั้ง</string>
     <string name="back">ย้อนกลับ</string>
     <string name="app_version">เวอร์ชัน %1$s</string>
     <string name="check_updates">ตรวจสอบอัปเดต</string>

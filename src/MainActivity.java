@@ -4,7 +4,6 @@ import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
-import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.SharedPreferences;
@@ -67,11 +66,6 @@ public final class MainActivity extends Activity {
 
     private final ExecutorService updateWorker = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final BroadcastReceiver wifiChanges = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) {
-            refreshWifiStatus();
-        }
-    };
     private final Shizuku.OnBinderReceivedListener shizukuConnected = this::refreshStatus;
     private final Shizuku.OnBinderDeadListener shizukuDisconnected = this::refreshStatus;
     private final Shizuku.OnRequestPermissionResultListener shizukuPermission = (request, result) -> {
@@ -86,7 +80,7 @@ public final class MainActivity extends Activity {
     private Appearance.Palette colors;
     private Button islandStyle, notchStyle;
     private Switch huaweiSwitch, appSwitch, trackSwitch;
-    private TextView gesturesStatus, mediaStatus, overlayStatus, batteryStatus, shizukuStatus, huaweiStatus, wifiStatus;
+    private TextView gesturesStatus, mediaStatus, overlayStatus, batteryStatus, shizukuStatus, huaweiStatus;
     private LinearLayout permissionBox;
     private ScrollView settingsScroll;
     private boolean updatingControls;
@@ -159,7 +153,6 @@ public final class MainActivity extends Activity {
         trackSwitch = null;
         huaweiSwitch = null;
         shizukuStatus = null;
-        wifiStatus = null;
         updateButton = null;
         boolean wide = getResources().getConfiguration().screenWidthDp >= 750;
         int margin = wide ? 28 : 18;
@@ -304,9 +297,6 @@ public final class MainActivity extends Activity {
         trackSwitch = addSwitch(group, R.string.track_alerts, R.string.track_alerts_detail);
         trackSwitch.setOnCheckedChangeListener((view, enabled) ->
                 updateNotificationOption(TRACK_CHANGE_NOTIFICATIONS, enabled));
-        divider(group);
-        wifiStatus = statusLabel();
-        addRow(group, "Wi-Fi Direct", getString(R.string.wifi_direct_detail), wifiStatus, null);
         return group;
     }
 
@@ -832,16 +822,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    @Override protected void onStart() {
-        super.onStart();
-        WifiDirectStatus.registerChanges(this, wifiChanges, handler);
-    }
-
-    @Override protected void onStop() {
-        unregisterReceiver(wifiChanges);
-        super.onStop();
-    }
-
     @Override protected void onResume() {
         super.onResume();
         PencilWatchService.syncMonitoring(this);
@@ -923,19 +903,6 @@ public final class MainActivity extends Activity {
         setStatus(shizukuStatus, allowed ? R.string.allowed
                 : Shizuku.pingBinder() ? R.string.shizuku_grant : R.string.shizuku_open, allowed);
         updatingControls = false;
-        refreshWifiStatus();
-    }
-
-    private void refreshWifiStatus() {
-        if (wifiStatus == null) return;
-        boolean connected = WifiDirectStatus.current(this) != null;
-        int state = connected ? R.string.wifi_connected : R.string.wifi_disconnected;
-        try {
-            getPackageManager().getApplicationInfo(WifiDirectStatus.PACKAGE, 0);
-        } catch (PackageManager.NameNotFoundException unavailable) {
-            state = R.string.wifi_not_installed;
-        }
-        setStatus(wifiStatus, state, connected);
     }
 
     static boolean serviceEnabled(Context context, String setting, Class<?> service) {
