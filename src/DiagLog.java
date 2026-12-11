@@ -38,9 +38,7 @@ final class DiagLog {
                 .append("Dock style: ").append(MainActivity.selectedStyle(context))
                 .append("\nApp notifications: ").append(MainActivity.appBannersEnabled(context))
                 .append("\nTrack alerts: ").append(MainActivity.trackChangeNotifications(context))
-                .append("\nM-Pencil card: ").append(PencilWatchService.isEnabled(context))
                 .append("\nHuawei charging popup: ").append(HuaweiPencilMenu.enabled(context))
-                .append("\nShow both charging alerts: ").append(PencilWatchService.showsAfterHuawei(context))
                 .append("\nAutoWiFi+ Wi-Fi Direct: ").append(WifiDirectStatus.current(context) != null)
                 .append("\n\nRecent NotiDock events\n");
         synchronized (DiagLog.class) {

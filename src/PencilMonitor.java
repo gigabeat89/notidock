@@ -69,7 +69,6 @@ final class PencilMonitor {
         private final HandlerThread reader;
         private final Handler worker;
         private final Runnable confirmAttachment = this::confirm;
-        private String lastHallState;
         private boolean confirming;
         private boolean sentDockHint;
         private boolean attached;
@@ -86,13 +85,7 @@ final class PencilMonitor {
         }
 
         void read() {
-            String hall = readAttachment(resolver);
-            if ("false".equals(lastHallState) && "true".equals(hall) && power.isInteractive()) {
-                // Huawei can show its popup before the coil reports an attachment.
-                deliver(onDockHint);
-            }
-            lastHallState = hall;
-            String state = readDockState(hall);
+            String state = readDockState(readAttachment(resolver));
             boolean coilDetected = "ping".equals(state) || "connected".equals(state);
             if ("false".equals(state)) {
                 sentDockHint = false;
@@ -113,6 +106,7 @@ final class PencilMonitor {
                     worker.postDelayed(confirmAttachment, coilDetected ? COIL_CONFIRM_MS : HALL_CONFIRM_MS);
                 }
                 if (!attached && coilDetected && !sentDockHint && power.isInteractive()) {
+                    // A charging error after removal can set the hall flag without a coil handshake.
                     sentDockHint = true;
                     deliver(onDockHint);
                 }

@@ -108,7 +108,7 @@ final class NotchEntry {
         if (art == null) {
             icon.setImageResource(R.drawable.ic_now_playing);
         } else {
-            icon.setImageDrawable(art);
+            icon.setImageDrawable(cardArtwork(context));
         }
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         row.addView(icon, new LinearLayout.LayoutParams(dp(context, 38), dp(context, 40)));
@@ -120,16 +120,18 @@ final class NotchEntry {
         labelLayout.leftMargin = dp(context, 10);
         row.addView(labels, labelLayout);
         labels.addView(text(context, label(), 14, Color.WHITE));
-        TextView detail = text(context, media == null ? message : media.summary().detail,
-                12, 0xffbdc9cf);
+        CharSequence detailText = media == null ? message : media.summary().detail;
         Drawable marker = statusIcon;
-        if (marker != null) {
-            int size = dp(context, 14);
-            marker.setBounds(0, 0, size, size);
-            detail.setCompoundDrawablesRelative(marker, null, null, null);
-            detail.setCompoundDrawablePadding(dp(context, 4));
+        if (!TextUtils.isEmpty(detailText) || marker != null) {
+            TextView detail = text(context, detailText, 12, 0xffbdc9cf);
+            if (marker != null) {
+                int size = dp(context, 14);
+                marker.setBounds(0, 0, size, size);
+                detail.setCompoundDrawablesRelative(marker, null, null, null);
+                detail.setCompoundDrawablePadding(dp(context, 4));
+            }
+            labels.addView(detail);
         }
-        labels.addView(detail);
         stack.addView(row, new LinearLayout.LayoutParams(-1, dp(context, height())));
     }
 
@@ -197,11 +199,13 @@ final class NotchEntry {
             return new MusicChip(context, media.track.session);
         }
         ImageView icon = new ImageView(context);
-        Drawable drawable;
-        try {
-            drawable = context.getPackageManager().getApplicationIcon(key);
-        } catch (PackageManager.NameNotFoundException unavailable) {
-            drawable = context.getDrawable(R.drawable.ic_now_playing);
+        Drawable drawable = notificationKey == null ? null : cardArtwork(context);
+        if (drawable == null) {
+            try {
+                drawable = context.getPackageManager().getApplicationIcon(key);
+            } catch (PackageManager.NameNotFoundException unavailable) {
+                drawable = context.getDrawable(R.drawable.ic_now_playing);
+            }
         }
         icon.setImageDrawable(drawable);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -212,6 +216,12 @@ final class NotchEntry {
         background.setCornerRadius(dp(context, 11));
         icon.setBackground(background);
         return icon;
+    }
+
+    private Drawable cardArtwork(Context context) {
+        if (art == null) return null;
+        Drawable.ConstantState state = art.getConstantState();
+        return state != null ? state.newDrawable(context.getResources()).mutate() : art;
     }
 
     private static final class MusicChip extends ImageView {

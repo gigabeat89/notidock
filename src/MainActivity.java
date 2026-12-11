@@ -14,9 +14,16 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Rect;
+import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
@@ -28,7 +35,6 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -51,14 +57,16 @@ public final class MainActivity extends Activity {
     private static final String NOTCH_ENABLED = "notch_enabled";
     private static final String TRACK_CHANGE_NOTIFICATIONS = "track_change_notifications";
     private static final String APP_BANNERS = "app_banners";
-    private static final String SAMPLE_TITLE = "M-Pencil";
     private static final String SUPPORT_EMAIL = "gigabeat.is@gmail.com";
 
     private static final int SHIZUKU_PERMISSION = 101;
 
+    private static final String SHIZUKU_START_COMMAND =
+            "p=$(pm path moe.shizuku.privileged.api | head -n 1); p=${p#package:}; "
+                    + "\"${p%/*}/lib/arm64/libshizuku.so\"";
+
     private final ExecutorService updateWorker = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable showOverlay = this::showDemoOverlay;
     private final BroadcastReceiver wifiChanges = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             refreshWifiStatus();
@@ -71,13 +79,13 @@ public final class MainActivity extends Activity {
     };
     private HuaweiPencilMenu huaweiMenu;
     private boolean changingHuaweiMenu;
+    private boolean changingHeadsUp;
     private FrameLayout previewStage, sampleCard;
-    private LinearLayout sampleContent;
     private ValueAnimator previewMotion;
     private float previewIslandAmount;
     private Appearance.Palette colors;
     private Button islandStyle, notchStyle;
-    private Switch pencilSwitch, huaweiSwitch, followHuaweiSwitch, appSwitch, trackSwitch;
+    private Switch huaweiSwitch, appSwitch, trackSwitch;
     private TextView gesturesStatus, mediaStatus, overlayStatus, batteryStatus, shizukuStatus, huaweiStatus, wifiStatus;
     private LinearLayout permissionBox;
     private ScrollView settingsScroll;
@@ -145,9 +153,10 @@ public final class MainActivity extends Activity {
 
     private void buildDashboard() {
         if (previewMotion != null) previewMotion.cancel();
-        if (sampleCard != null) sampleCard.animate().cancel();
         previewMotion = null;
         sampleCard = null;
+        appSwitch = null;
+        trackSwitch = null;
         huaweiSwitch = null;
         shizukuStatus = null;
         wifiStatus = null;
@@ -201,12 +210,12 @@ public final class MainActivity extends Activity {
         add(page, layout, 20);
         LinearLayout preview = buildPreview();
         LinearLayout notifications = buildNotifications();
-        LinearLayout pencil = buildPencil();
+        LinearLayout advanced = buildAdvancedSettings();
         LinearLayout permissions = buildPermissions();
         if (wide) {
             LinearLayout left = column();
             left.addView(notifications);
-            add(left, pencil, 14);
+            add(left, advanced, 14);
             LinearLayout right = column();
             right.addView(preview);
             add(right, permissions, 14);
@@ -218,7 +227,7 @@ public final class MainActivity extends Activity {
             layout.addView(preview, new LinearLayout.LayoutParams(-1, -2));
             add(layout, permissions, 14);
             add(layout, notifications, 14);
-            add(layout, pencil, 14);
+            add(layout, advanced, 14);
         }
         refreshStyle();
     }
@@ -279,27 +288,50 @@ public final class MainActivity extends Activity {
         card.addView(previewStage, stageLayout);
 
         Button play = button(getString(R.string.preview), colors.accent, 0, colors.onAccent, 13);
-        play.setOnClickListener(view -> playPreview());
+        play.setOnClickListener(view -> showNotificationPreview());
         add(card, play, 15);
-        Button home = button(getString(R.string.try_home), colors.surface, colors.border, colors.text, 13);
-        home.setOnClickListener(view -> tryHomePreview());
-        add(card, home, 8);
+
+        TextView pinTitle = label(getString(R.string.pin_title), 14, colors.text, true);
+        pinTitle.setAccessibilityHeading(true);
+        add(card, pinTitle, 16);
+        add(card, label(getString(R.string.pin_instructions), 13, colors.muted, false), 4);
         return card;
     }
 
     private LinearLayout buildNotifications() {
         LinearLayout group = card();
-        group.addView(sectionTitle(R.string.notifications));
-        appSwitch = addSwitch(group, R.string.app_alerts, R.string.app_alerts_detail);
-        appSwitch.setOnCheckedChangeListener((view, enabled) ->
-                updateNotificationOption(APP_BANNERS, enabled));
-        divider(group);
+        group.addView(sectionTitle(R.string.playback_connections));
         trackSwitch = addSwitch(group, R.string.track_alerts, R.string.track_alerts_detail);
         trackSwitch.setOnCheckedChangeListener((view, enabled) ->
                 updateNotificationOption(TRACK_CHANGE_NOTIFICATIONS, enabled));
         divider(group);
         wifiStatus = statusLabel();
         addRow(group, "Wi-Fi Direct", getString(R.string.wifi_direct_detail), wifiStatus, null);
+        return group;
+    }
+
+    private LinearLayout buildAdvancedSettings() {
+        LinearLayout group = card();
+        group.setBackground(shape(colors.surface, colors.accent, 17));
+        group.addView(sectionTitle(R.string.advanced_settings));
+        add(group, buildAdvancedNotifications(), 6);
+        add(group, buildPencil(), 10);
+
+        shizukuStatus = statusLabel();
+        addRow(group, getString(R.string.shizuku_access), null, shizukuStatus,
+                this::requestShizukuPermission);
+        divider(group);
+        addLink(group, R.string.shizuku_setup, 0, this::showShizukuSetup);
+        return group;
+    }
+
+    private LinearLayout buildAdvancedNotifications() {
+        LinearLayout group = card();
+        group.addView(sectionTitle(R.string.notifications));
+        appSwitch = addSwitch(group, R.string.app_alerts, R.string.app_alerts_detail);
+        appSwitch.setOnCheckedChangeListener((view, enabled) -> {
+            if (!updatingControls) changeAppNotifications(enabled);
+        });
         return group;
     }
 
@@ -313,25 +345,23 @@ public final class MainActivity extends Activity {
 
     private LinearLayout buildPencil() {
         LinearLayout group = card();
-        group.addView(sectionTitle(R.string.pencil_section));
-        pencilSwitch = addSwitch(group, R.string.pencil_card, R.string.pencil_card_detail);
-        pencilSwitch.setOnCheckedChangeListener((view, enabled) -> {
-            if (!updatingControls) setPencilMonitor(enabled);
-        });
-        if (HuaweiPencilMenu.enabled(this) != null) {
-            divider(group);
-            huaweiSwitch = addSwitch(group, R.string.huawei_popup, R.string.huawei_popup_detail);
-            huaweiSwitch.setOnCheckedChangeListener((view, enabled) -> {
-                if (!updatingControls) setHuaweiPencilMenu(enabled);
-            });
-            huaweiStatus = label("", 13, colors.muted, false);
-            group.addView(huaweiStatus);
-            divider(group);
-            followHuaweiSwitch = addSwitch(group, R.string.show_after, R.string.show_after_detail);
-            followHuaweiSwitch.setOnCheckedChangeListener((view, enabled) -> {
-                if (!updatingControls) PencilWatchService.setShowsAfterHuawei(this, enabled);
-            });
+        if (HuaweiPencilMenu.enabled(this) == null) {
+            group.setVisibility(View.GONE);
+            return group;
         }
+        group.addView(sectionTitle(R.string.pencil_section));
+
+        Button chargingPreview = button(getString(R.string.pencil_preview),
+                colors.accentWash, 0, colors.accent, 13);
+        chargingPreview.setOnClickListener(view -> showChargingPreview());
+        add(group, chargingPreview, 8);
+
+        huaweiSwitch = addSwitch(group, R.string.huawei_popup, R.string.huawei_popup_detail);
+        huaweiSwitch.setOnCheckedChangeListener((view, hide) -> {
+            if (!updatingControls) setHuaweiPencilMenu(!hide);
+        });
+        huaweiStatus = label("", 13, colors.muted, false);
+        group.addView(huaweiStatus);
         return group;
     }
 
@@ -350,12 +380,6 @@ public final class MainActivity extends Activity {
         divider(permissionBox);
         batteryStatus = permissionRow(R.string.battery_access, R.string.battery_access_detail,
                 () -> openSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, null));
-        if (huaweiSwitch != null) {
-            divider(permissionBox);
-            shizukuStatus = statusLabel();
-            addRow(permissionBox, "Shizuku", getString(R.string.shizuku_detail), shizukuStatus,
-                    this::requestShizukuPermission);
-        }
         return permissionBox;
     }
 
@@ -552,7 +576,8 @@ public final class MainActivity extends Activity {
     }
 
     static boolean appBannersEnabled(Context context) {
-        return context.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(APP_BANNERS, false);
+        return context.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(APP_BANNERS, false)
+                && !HuaweiPencilMenu.headsUpEnabled(context);
     }
 
     static IslandNotification.Style selectedStyle(Context context) {
@@ -562,7 +587,7 @@ public final class MainActivity extends Activity {
 
     private void selectStyle(IslandNotification.Style style) {
         if (selectedStyle(this) == style) {
-            playPreview();
+            showNotificationPreview();
             return;
         }
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
@@ -592,16 +617,16 @@ public final class MainActivity extends Activity {
         sampleCard = new FrameLayout(this);
         sampleCard.setBackground(shape(0xff05080d, 0, 0));
         sampleCard.setElevation(dp(10));
-        sampleContent = new LinearLayout(this);
+        LinearLayout sampleContent = new LinearLayout(this);
         sampleContent.setGravity(Gravity.CENTER_VERTICAL);
         sampleContent.setPadding(dp(13), dp(9), dp(13), dp(9));
-        ImageView artwork = icon(R.drawable.pen_widget_tip);
-        sampleContent.addView(artwork, new LinearLayout.LayoutParams(dp(49), dp(37)));
-        LinearLayout words = column();
-        words.setPadding(dp(9), 0, 0, 0);
-        words.addView(label(SAMPLE_TITLE, 14, 0xfff1f4ff, true));
-        add(words, label(getString(R.string.sample_charging), 12, 0xffa0e1c8, false), 3);
-        sampleContent.addView(words);
+        ImageView artwork = new ImageView(this);
+        artwork.setImageDrawable(previewIcon());
+        sampleContent.addView(artwork, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        TextView sampleTitle = label(getString(R.string.preview), 14, 0xfff1f4ff, true);
+        LinearLayout.LayoutParams sampleTitleLayout = new LinearLayout.LayoutParams(0, -2, 1);
+        sampleTitleLayout.setMarginStart(dp(9));
+        sampleContent.addView(sampleTitle, sampleTitleLayout);
 
         sampleCard.addView(sampleContent, new FrameLayout.LayoutParams(dp(205), -2, Gravity.CENTER));
         screen.addView(sampleCard, new FrameLayout.LayoutParams(dp(226), -2,
@@ -634,7 +659,6 @@ public final class MainActivity extends Activity {
     }
 
     private void animatePreviewStyle(IslandNotification.Style style) {
-        sampleCard.animate().cancel();
         if (previewMotion != null) previewMotion.cancel();
         float startShape = previewIslandAmount;
         float endShape = style == IslandNotification.Style.ISLAND ? 1f : 0f;
@@ -642,7 +666,6 @@ public final class MainActivity extends Activity {
         int endWidth = dp(style == IslandNotification.Style.ISLAND ? 205 : 226);
         float startY = sampleCard.getTranslationY();
         float endY = dp(style.topOffsetDp());
-        float startAlpha = sampleContent.getAlpha();
         float startScale = sampleCard.getScaleX();
         previewMotion = ValueAnimator.ofFloat(0f, 1f);
         previewMotion.setDuration(NotchExpansion.STYLE_TRANSITION_MS);
@@ -653,7 +676,6 @@ public final class MainActivity extends Activity {
             setPreviewShape(startShape + (endShape - startShape) * amount);
             setPreviewWidth(Math.round(startWidth + (endWidth - startWidth) * amount));
             sampleCard.setTranslationY(startY + (endY - startY) * amount);
-            sampleContent.setAlpha(startAlpha + (1f - startAlpha) * amount);
             sampleCard.setScaleX(NotchExpansion.styleTransitionScale(startScale, progress));
         });
         previewMotion.start();
@@ -665,55 +687,47 @@ public final class MainActivity extends Activity {
         button.setBackground(ripple(selected ? colors.accent : colors.background, 0, 11));
     }
 
-    private void playPreview() {
-        sampleCard.animate().cancel();
-        if (previewMotion != null) previewMotion.cancel();
-        sampleCard.setScaleX(1f);
-        IslandNotification.Style style = selectedStyle(this);
-        setPreviewShape(style == IslandNotification.Style.ISLAND ? 1f : 0f);
-        sampleContent.setAlpha(1f);
-        if (style == IslandNotification.Style.NOTCH) {
-            setPreviewWidth(dp(226));
-            sampleCard.setTranslationY(-dp(68));
-            sampleCard.animate().translationY(0f).setDuration(300)
-                    .setInterpolator(new DecelerateInterpolator(1.5f)).start();
-        } else {
-            setPreviewWidth(dp(55));
-            sampleCard.setTranslationY(dp(style.topOffsetDp()));
-            sampleContent.setAlpha(0f);
-            previewMotion = ValueAnimator.ofInt(dp(55), dp(205));
-            previewMotion.setDuration(280);
-            previewMotion.setInterpolator(new DecelerateInterpolator(1.5f));
-            previewMotion.addUpdateListener(frame -> {
-                setPreviewWidth((int) frame.getAnimatedValue());
-                sampleContent.setAlpha(Math.max(0f, (frame.getAnimatedFraction() - 0.45f) / 0.55f));
-            });
-            previewMotion.start();
+    private void changeAppNotifications(boolean enabled) {
+        if (changingHeadsUp || changingHuaweiMenu) {
+            refreshStatus();
+            return;
         }
-    }
-
-    private void setPencilMonitor(boolean enabled) {
-        if (enabled && !PencilMonitor.supportsAttachment(getContentResolver())) {
-            Toast.makeText(this, R.string.pen_unsupported, Toast.LENGTH_SHORT).show();
-        } else if (enabled && !Settings.canDrawOverlays(this)) {
-            showPermissionBox(R.string.overlay_required);
-        } else {
-            PencilWatchService.setEnabled(this, enabled);
-            PencilWatchService.syncMonitoring(this);
-            if (!enabled) StatusBarGestureService.pencilDetached();
+        if (enabled && !serviceEnabled(this, "enabled_notification_listeners", NowPlaying.class)) {
+            refreshStatus();
+            showPermissionBox(R.string.notification_required);
+            return;
         }
+        if (HuaweiPencilMenu.headsUpEnabled(this) != enabled) {
+            updateNotificationOption(APP_BANNERS, enabled);
+            return;
+        }
+        if (!HuaweiPencilMenu.hasPermission()) {
+            refreshStatus();
+            requestShizukuPermission();
+            return;
+        }
+        changingHeadsUp = true;
         refreshStatus();
+        huaweiMenu.setHeadsUpEnabled(!enabled, success -> {
+            changingHeadsUp = false;
+            if (success) getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(APP_BANNERS, enabled).apply();
+            refreshStatus();
+            if (!success) Toast.makeText(this, R.string.heads_up_failed, Toast.LENGTH_LONG).show();
+        });
     }
 
     private void setHuaweiPencilMenu(boolean desired) {
         Boolean enabled = HuaweiPencilMenu.enabled(this);
-        if (enabled == null || enabled == desired || changingHuaweiMenu) {
+        if (enabled == null || enabled == desired || changingHuaweiMenu || changingHeadsUp) {
             refreshStatus();
             return;
         }
         if (!HuaweiPencilMenu.hasPermission()) {
             refreshStatus();
-            showPermissionBox(R.string.shizuku_required);
+            Toast.makeText(this, R.string.shizuku_required, Toast.LENGTH_SHORT).show();
+            shizukuStatus.requestRectangleOnScreen(new Rect(0, 0, shizukuStatus.getWidth(),
+                    shizukuStatus.getHeight()), false);
             return;
         }
         changingHuaweiMenu = true;
@@ -721,9 +735,66 @@ public final class MainActivity extends Activity {
         huaweiMenu.setEnabled(desired, success -> {
             changingHuaweiMenu = false;
             PencilWatchService.syncMonitoring(this);
+            if (success && desired) StatusBarGestureService.pencilDetached();
             refreshStatus();
             if (!success) Toast.makeText(this, R.string.huawei_failed, Toast.LENGTH_LONG).show();
         });
+    }
+
+    private void showShizukuSetup() {
+        LinearLayout content = dialogContent();
+        LinearLayout methods = column();
+        methods.setPadding(dp(10), dp(10), dp(10), dp(10));
+        methods.setBackground(shape(colors.accentWash, colors.accent, 12));
+        TextView choice = label(getString(R.string.shizuku_choose_method), 14, colors.accent, true);
+        choice.setAccessibilityHeading(true);
+        choice.setPadding(dp(3), dp(2), dp(3), 0);
+        methods.addView(choice, new LinearLayout.LayoutParams(-1, -2));
+        add(methods, shizukuMethod(R.string.shizuku_computer, R.string.shizuku_computer_steps,
+                "adb shell '" + SHIZUKU_START_COMMAND + "'"), 10);
+        TextView alternative = label(getString(R.string.shizuku_or), 13, colors.accent, true);
+        alternative.setGravity(Gravity.CENTER);
+        add(methods, alternative, 7);
+        LinearLayout bugjaeger = shizukuMethod(R.string.shizuku_bugjaeger, R.string.shizuku_bugjaeger_steps,
+                SHIZUKU_START_COMMAND);
+        addTerm(bugjaeger, R.string.shizuku_port_heading, R.string.shizuku_port_computer);
+        add(bugjaeger, shellExample("adb tcpip 5555"), 8);
+        add(bugjaeger, label(getString(R.string.shizuku_port_bugjaeger), 14, colors.muted, false), 8);
+        add(methods, bugjaeger, 7);
+        content.addView(methods);
+        add(content, label(getString(R.string.shizuku_setup_finish), 14, colors.muted, false), 12);
+
+        LinearLayout restartNote = column();
+        restartNote.setPadding(dp(12), dp(10), dp(12), dp(10));
+        restartNote.setBackground(shape(colors.rail, colors.border, 10));
+        TextView restartHeading = label(getString(R.string.shizuku_restart_heading), 15, colors.text, true);
+        restartHeading.setAccessibilityHeading(true);
+        restartNote.addView(restartHeading);
+        add(restartNote, label(getString(R.string.shizuku_restart_detail), 14, colors.muted, false), 5);
+        add(content, restartNote, 28);
+        new AlertDialog.Builder(this).setTitle(R.string.shizuku_setup).setView(dialogScroll(content))
+                .setPositiveButton(R.string.close, null).show();
+    }
+
+    private LinearLayout shizukuMethod(int title, int details, String command) {
+        LinearLayout method = column();
+        method.setPadding(dp(10), dp(10), dp(10), dp(10));
+        method.setBackground(shape(colors.surface, colors.border, 9));
+        TextView heading = label(getString(title), 15, colors.text, true);
+        heading.setAccessibilityHeading(true);
+        method.addView(heading);
+        add(method, label(getString(details), 14, colors.muted, false), 5);
+        add(method, shellExample(command), 8);
+        return method;
+    }
+
+    private TextView shellExample(String command) {
+        TextView code = label(command, 13, colors.text, false);
+        code.setTypeface(Typeface.MONOSPACE);
+        code.setTextIsSelectable(true);
+        code.setPadding(dp(10), dp(8), dp(10), dp(8));
+        code.setBackground(shape(colors.rail, 0, 8));
+        return code;
     }
 
     private void requestShizukuPermission() {
@@ -761,19 +832,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void tryHomePreview() {
-        if (!Settings.canDrawOverlays(this)) {
-            showPermissionBox(R.string.overlay_required);
-            return;
-        }
-        handler.removeCallbacks(showOverlay);
-        Intent home = new Intent(Intent.ACTION_MAIN);
-        home.addCategory(Intent.CATEGORY_HOME);
-        home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(home);
-        handler.postDelayed(showOverlay, 500);
-    }
-
     @Override protected void onStart() {
         super.onStart();
         WifiDirectStatus.registerChanges(this, wifiChanges, handler);
@@ -798,14 +856,41 @@ public final class MainActivity extends Activity {
         updateWorker.shutdownNow();
         handler.removeCallbacksAndMessages(null);
         if (previewMotion != null) previewMotion.cancel();
-        if (sampleCard != null) sampleCard.animate().cancel();
         super.onDestroy();
     }
 
-    private void showDemoOverlay() {
-        if (!StatusBarGestureService.showPreview(new NotchEntry(100))) {
-            IslandNotification.showStatusOverlay(this, getDrawable(R.drawable.pen_widget_tip),
-                    SAMPLE_TITLE, getString(R.string.sample_charging), getDrawable(R.drawable.ic_pencil_monitor), selectedStyle(this));
+    private void showNotificationPreview() {
+        Drawable icon = previewIcon();
+        String title = getString(R.string.preview);
+        NotchEntry preview = new NotchEntry(NotchEntry.APP_NOTICE + getPackageName(),
+                icon, title, null, null);
+        if (StatusBarGestureService.showPreview(preview)) return;
+        if (!IslandNotification.showOverlay(this, icon, title, null, selectedStyle(this))) {
+            showPermissionBox(R.string.overlay_required);
+        }
+    }
+
+    private Drawable previewIcon() {
+        int size = dp(40);
+        Bitmap artwork = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Drawable launcher = getDrawable(R.mipmap.ic_launcher);
+        launcher.setBounds(0, 0, size, size);
+        launcher.draw(new Canvas(artwork));
+
+        Bitmap rounded = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setShader(new BitmapShader(artwork, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+        float radius = size * 0.28f;
+        new Canvas(rounded).drawRoundRect(0, 0, size, size, radius, radius, paint);
+        return new BitmapDrawable(getResources(), rounded);
+    }
+
+    private void showChargingPreview() {
+        if (StatusBarGestureService.showPreview(new NotchEntry(100))) return;
+        if (!IslandNotification.showStatusOverlay(this, getDrawable(R.drawable.pen_widget_tip),
+                getString(R.string.pencil_section), getString(R.string.sample_charging),
+                getDrawable(R.drawable.ic_pencil_monitor), selectedStyle(this))) {
+            showPermissionBox(R.string.overlay_required);
         }
     }
 
@@ -822,20 +907,21 @@ public final class MainActivity extends Activity {
 
     private void refreshNotificationControls() {
         updatingControls = true;
-        pencilSwitch.setChecked(PencilWatchService.isEnabled(this));
-        appSwitch.setChecked(appBannersEnabled(this));
-        trackSwitch.setChecked(trackChangeNotifications(this));
+        if (appSwitch != null) {
+            appSwitch.setChecked(appBannersEnabled(this));
+            appSwitch.setEnabled(!changingHeadsUp && !changingHuaweiMenu);
+        }
+        if (trackSwitch != null) trackSwitch.setChecked(trackChangeNotifications(this));
         if (huaweiSwitch != null) {
             Boolean enabled = HuaweiPencilMenu.enabled(this);
-            huaweiSwitch.setChecked(Boolean.TRUE.equals(enabled));
-            huaweiSwitch.setEnabled(enabled != null && !changingHuaweiMenu);
+            huaweiSwitch.setChecked(Boolean.FALSE.equals(enabled));
+            huaweiSwitch.setEnabled(enabled != null && !changingHuaweiMenu && !changingHeadsUp);
             huaweiStatus.setVisibility(changingHuaweiMenu || enabled == null ? View.VISIBLE : View.GONE);
             huaweiStatus.setText(changingHuaweiMenu ? R.string.updating : R.string.unavailable);
-            followHuaweiSwitch.setChecked(PencilWatchService.showsAfterHuawei(this));
-            boolean allowed = HuaweiPencilMenu.hasPermission();
-            setStatus(shizukuStatus, allowed ? R.string.allowed
-                    : Shizuku.pingBinder() ? R.string.shizuku_grant : R.string.shizuku_open, allowed);
         }
+        boolean allowed = HuaweiPencilMenu.hasPermission();
+        setStatus(shizukuStatus, allowed ? R.string.allowed
+                : Shizuku.pingBinder() ? R.string.shizuku_grant : R.string.shizuku_open, allowed);
         updatingControls = false;
         refreshWifiStatus();
     }

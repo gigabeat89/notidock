@@ -75,9 +75,22 @@ public final class NowPlaying extends NotificationListenerService {
         }
         String app = appLabel(this, item.getPackageName());
         CharSequence heading = TextUtils.isEmpty(title) || TextUtils.equals(app, title) ? app : app + " · " + title;
-        Drawable icon = notice.getSmallIcon() == null ? null : notice.getSmallIcon().loadDrawable(this);
+        Drawable icon = appNoticeIcon(item.getPackageName(), notice);
         StatusBarGestureService.showAppNotice(new NotchEntry(item.getPackageName(), item.getKey(),
                 icon, heading, message));
+    }
+
+    private Drawable appNoticeIcon(String packageName, Notification notice) {
+        try {
+            return getPackageManager().getApplicationIcon(packageName);
+        } catch (PackageManager.NameNotFoundException unavailable) {
+            Drawable icon = notice.getSmallIcon() == null ? null : notice.getSmallIcon().loadDrawable(this);
+            if (icon == null) return getDrawable(R.drawable.ic_now_playing);
+            icon = icon.mutate();
+            int accent = notice.color == Notification.COLOR_DEFAULT ? 0xff8bb5ff : notice.color;
+            icon.setTint(accent | 0xff000000);
+            return icon;
+        }
     }
 
     static PendingIntent notificationContentIntent(String notificationKey) {

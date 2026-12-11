@@ -12,47 +12,23 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
-import android.provider.Settings;
 import android.util.Log;
 
 import local.droplet.island.IslandNotification;
 
 public final class PencilWatchService extends Service {
     private static final String CHANNEL = "pencil_watch";
-    private static final String PREFS = "pencil_watch";
-    private static final String ENABLED = "enabled";
-    private static final String SHOW_AFTER_HUAWEI = "show_after_huawei";
     private static final int NOTIFICATION_ID = 1;
     // The popup lasts about 2 s and can start over 600 ms after the dock signal.
     private static final long HUAWEI_CHARGING_POPUP_MS = 2800L;
     private static boolean watching;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Runnable finishHuaweiPopup = this::finishHuaweiPopup;
+    private final Runnable finishHuaweiPopup = () -> StatusBarGestureService.yieldToPencilPopup(false);
     private PencilMonitor monitor;
-    private Integer pendingBatteryLevel;
-
-    static boolean isEnabled(Context context) {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(ENABLED, false);
-    }
-
-    static void setEnabled(Context context, boolean enabled) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(ENABLED, enabled).apply();
-    }
-
-    static boolean showsAfterHuawei(Context context) {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getBoolean(SHOW_AFTER_HUAWEI, false);
-    }
-
-    static void setShowsAfterHuawei(Context context, boolean enabled) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putBoolean(SHOW_AFTER_HUAWEI, enabled).apply();
-    }
 
     private static boolean shouldWatch(Context context) {
-        return (isEnabled(context) && Settings.canDrawOverlays(context))
-                || (Boolean.TRUE.equals(HuaweiPencilMenu.enabled(context))
-                        && PencilMonitor.supportsAttachment(context.getContentResolver()));
+        return HuaweiPencilMenu.enabled(context) != null
+                && PencilMonitor.supportsAttachment(context.getContentResolver());
     }
 
     static void syncMonitoring(Context context) {
@@ -100,7 +76,6 @@ public final class PencilWatchService extends Service {
     public void onDestroy() {
         monitor.stop();
         main.removeCallbacks(finishHuaweiPopup);
-        pendingBatteryLevel = null;
         StatusBarGestureService.yieldToPencilPopup(false);
         watching = false;
         stopForeground(STOP_FOREGROUND_REMOVE);
@@ -124,12 +99,8 @@ public final class PencilWatchService extends Service {
                 .build();
     }
 
-    private boolean isHuaweiPencilMenuEnabled() {
-        return Boolean.TRUE.equals(HuaweiPencilMenu.enabled(this));
-    }
-
     private void onDockHint() {
-        if (isHuaweiPencilMenuEnabled()) {
+        if (Boolean.TRUE.equals(HuaweiPencilMenu.enabled(this))) {
             reserveHuaweiPopupTime();
         }
     }
@@ -141,32 +112,18 @@ public final class PencilWatchService extends Service {
     }
 
     private void onPencilAttached(int batteryLevel) {
-        if (isHuaweiPencilMenuEnabled()) {
-            pendingBatteryLevel = batteryLevel;
+        Boolean huaweiPopupEnabled = HuaweiPencilMenu.enabled(this);
+        if (Boolean.TRUE.equals(huaweiPopupEnabled)) {
             reserveHuaweiPopupTime();
-        } else {
+        } else if (Boolean.FALSE.equals(huaweiPopupEnabled)) {
             main.removeCallbacks(finishHuaweiPopup);
-            pendingBatteryLevel = null;
             StatusBarGestureService.yieldToPencilPopup(false);
-            if (isEnabled(this)) {
-                showPencilCharge(batteryLevel);
-            }
+            showPencilCharge(batteryLevel);
         }
     }
 
     private void onPencilDetached() {
-        pendingBatteryLevel = null;
         StatusBarGestureService.pencilDetached();
-    }
-
-    private void finishHuaweiPopup() {
-        Integer batteryLevel = pendingBatteryLevel;
-        pendingBatteryLevel = null;
-        StatusBarGestureService.yieldToPencilPopup(false);
-        if (batteryLevel != null && isEnabled(this) && showsAfterHuawei(this)
-                && getSystemService(PowerManager.class).isInteractive()) {
-            showPencilCharge(batteryLevel);
-        }
     }
 
     private void showPencilCharge(int batteryLevel) {
