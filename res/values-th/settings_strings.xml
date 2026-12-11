@@ -5,11 +5,11 @@
     <string name="pin_title">ปักหมุดการ์ดเพลง</string>
     <string name="pin_instructions">ขณะเล่นเพลง ให้ปัดลงจากกึ่งกลางขอบจอด้านบน แล้วแตะการ์ดเพลงค้างไว้เพื่อปักหมุด แตะค้างอีกครั้งเพื่อเลิกปักหมุด</string>
     <string name="notifications">การแจ้งเตือน</string>
-    <string name="playback_connections">การเล่นสื่อและการเชื่อมต่อ</string>
+    <string name="playback">การเล่นสื่อ</string>
     <string name="app_alerts">แจ้งเตือนจากแอป</string>
     <string name="app_alerts_detail">เปิดเพื่อแสดงแจ้งเตือนผ่าน NotiDock และซ่อนแบนเนอร์ระบบทั้งเครื่อง ปิดเพื่อคืนแบนเนอร์ระบบ รายการยังอยู่ในศูนย์แจ้งเตือน การเปลี่ยนค่าแบนเนอร์ระบบต้องใช้ Shizuku</string>
     <string name="heads_up_failed">เปลี่ยนการตั้งค่าแบนเนอร์แจ้งเตือนของระบบไม่สำเร็จ</string>
-    <string name="track_alerts">แจ้งเตือนเมื่อเปลี่ยนเพลงขณะไม่ปักหมุด</string>
+    <string name="track_alerts">เปลี่ยนเพลง</string>
     <string name="track_alerts_detail">แสดงการ์ดเพลงเมื่อเปลี่ยนเพลงขณะอยู่นอกแอปเพลง</string>
     <string name="pencil_section">M-Pencil</string>
     <string name="huawei_popup">ซ่อนป๊อปอัปชาร์จของ Huawei</string>
@@ -26,7 +26,6 @@
     <string name="battery_access_detail">ให้ NotiDock ตรวจจับการแปะปากกาขณะทำงานเบื้องหลัง</string>
     <string name="appearance_title">รูปลักษณ์</string>
     <string name="theme">ธีม</string>
-    <string name="language">ภาษา</string>
     <string name="system">ตามระบบ</string>
     <string name="light">สว่าง</string>
     <string name="dark">มืด</string>

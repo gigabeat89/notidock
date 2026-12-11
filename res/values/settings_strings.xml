@@ -5,11 +5,11 @@
     <string name="pin_title">Pin Now Playing</string>
     <string name="pin_instructions">While music is playing, swipe down from the top center of the screen and touch and hold the Now Playing card to pin it. Touch and hold again to unpin.</string>
     <string name="notifications">Notifications</string>
-    <string name="playback_connections">Playback and connections</string>
+    <string name="playback">Playback</string>
     <string name="app_alerts">App notifications</string>
     <string name="app_alerts_detail">On shows app alerts in NotiDock and hides system heads-up banners across the device. Off restores system banners. Notifications stay in Notification Center. Changing system banners requires Shizuku.</string>
     <string name="heads_up_failed">Could not change system heads-up banners.</string>
-    <string name="track_alerts">Song changes when unpinned</string>
+    <string name="track_alerts">Song Changes</string>
     <string name="track_alerts_detail">Show the playing card when the track changes outside the music app.</string>
     <string name="pencil_section">M-Pencil</string>
     <string name="huawei_popup">Hide Huawei charging popup</string>
@@ -26,7 +26,7 @@
     <string name="battery_access_detail">Allow NotiDock to keep watching for pen attachment in the background.</string>
     <string name="appearance_title">Appearance</string>
     <string name="theme">Theme</string>
-    <string name="language">Language</string>
+    <string name="language" translatable="false">Language</string>
     <string name="system">System</string>
     <string name="light">Light</string>
     <string name="dark">Dark</string>

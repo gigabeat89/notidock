@@ -293,7 +293,7 @@ public final class MainActivity extends Activity {
 
     private LinearLayout buildNotifications() {
         LinearLayout group = card();
-        group.addView(sectionTitle(R.string.playback_connections));
+        group.addView(sectionTitle(R.string.playback));
         trackSwitch = addSwitch(group, R.string.track_alerts, R.string.track_alerts_detail);
         trackSwitch.setOnCheckedChangeListener((view, enabled) ->
                 updateNotificationOption(TRACK_CHANGE_NOTIFICATIONS, enabled));
