@@ -25,15 +25,18 @@ final class PencilMonitor {
 
     private final ContentResolver resolver;
     private final PowerManager power;
+    private final Runnable onDockHint;
     private final OnAttach onAttach;
     private final Runnable onDetach;
     private final Handler main = new Handler(Looper.getMainLooper());
     private HandlerThread readerThread;
     private ContentObserver observer;
 
-    PencilMonitor(ContentResolver resolver, PowerManager power, OnAttach onAttach, Runnable onDetach) {
+    PencilMonitor(ContentResolver resolver, PowerManager power, Runnable onDockHint,
+            OnAttach onAttach, Runnable onDetach) {
         this.resolver = resolver;
         this.power = power;
+        this.onDockHint = onDockHint;
         this.onAttach = onAttach;
         this.onDetach = onDetach;
     }
@@ -66,7 +69,9 @@ final class PencilMonitor {
         private final HandlerThread reader;
         private final Handler worker;
         private final Runnable confirmAttachment = this::confirm;
+        private String lastHallState;
         private boolean confirming;
+        private boolean sentDockHint;
         private boolean attached;
         private boolean pendingDisplay;
 
@@ -81,9 +86,16 @@ final class PencilMonitor {
         }
 
         void read() {
-            String state = readDockState();
+            String hall = readAttachment(resolver);
+            if ("false".equals(lastHallState) && "true".equals(hall) && power.isInteractive()) {
+                // Huawei can show its popup before the coil reports an attachment.
+                deliver(onDockHint);
+            }
+            lastHallState = hall;
+            String state = readDockState(hall);
             boolean coilDetected = "ping".equals(state) || "connected".equals(state);
             if ("false".equals(state)) {
+                sentDockHint = false;
                 if (confirming) {
                     confirming = false;
                     worker.removeCallbacks(confirmAttachment);
@@ -99,24 +111,35 @@ final class PencilMonitor {
                     confirming = true;
                     worker.postDelayed(confirmAttachment, coilDetected ? COIL_CONFIRM_MS : HALL_CONFIRM_MS);
                 }
+                if (!attached && coilDetected && !sentDockHint && power.isInteractive()) {
+                    sentDockHint = true;
+                    deliver(onDockHint);
+                }
                 displayWhenInteractive();
             }
         }
 
         private void confirm() {
             confirming = false;
-            String state = readDockState();
+            String state = readDockState(readAttachment(resolver));
             if ("ping".equals(state) || "connected".equals(state) || "true".equals(state)) {
                 attached = true;
                 pendingDisplay = true;
                 displayWhenInteractive();
+            } else {
+                sentDockHint = false;
             }
         }
 
         private void displayWhenInteractive() {
-            if (!pendingDisplay || !power.isInteractive()) {
+            if (!pendingDisplay) {
                 return;
             }
+            if (!power.isInteractive()) {
+                sentDockHint = false;
+                return;
+            }
+            sentDockHint = false;
             pendingDisplay = false;
             int batteryLevel = readBatteryLevel(resolver);
             Log.i("DropletPencil", "Attached, battery=" + batteryLevel);
@@ -132,8 +155,7 @@ final class PencilMonitor {
         }
     }
 
-    private String readDockState() {
-        String hall = readAttachment(resolver);
+    private String readDockState(String hall) {
         if (!"true".equals(hall)) {
             return hall;
         }

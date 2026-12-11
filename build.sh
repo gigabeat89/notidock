@@ -22,17 +22,34 @@ touch "$stage/aar/R.txt"
 (cd "$stage/aar" && zip -q "$stage/IslandNotification.aar" AndroidManifest.xml R.txt classes.jar)
 
 if [[ "${1:-}" != "--library-only" ]]; then
+    shizuku_version=13.1.5
+    shizuku_jars=()
+    mkdir -p build/shizuku
+    for artifact in aidl shared api provider; do
+        aar="build/shizuku/$artifact-$shizuku_version.aar"
+        if [[ ! -f "$aar" ]]; then
+            curl --fail --silent --show-error --location \
+                "https://repo.maven.apache.org/maven2/dev/rikka/shizuku/$artifact/$shizuku_version/$artifact-$shizuku_version.aar" \
+                -o "$stage/$artifact.aar"
+            mv "$stage/$artifact.aar" "$aar"
+        fi
+        unzip -p "$aar" classes.jar > "$stage/shizuku-$artifact.jar"
+        shizuku_jars+=("$stage/shizuku-$artifact.jar")
+    done
+    shizuku_classpath=$(IFS=:; printf '%s' "${shizuku_jars[*]}")
+    "$tools/aidl" --lang=java -I src -o "$stage/generated" src/local/droplet/poc/IPencilMenuService.aidl
+
     "$tools/aapt2" compile --dir res -o "$stage/resources.zip"
     "$tools/aapt2" link -I "$platform" --manifest AndroidManifest.xml \
         --java "$stage/generated" -o "$stage/unsigned.apk" "$stage/resources.zip"
 
     # Compile the sample against the same classes.jar distributed in the AAR.
     unzip -p "$stage/IslandNotification.aar" classes.jar > "$stage/island.jar"
-    javac --release 8 -classpath "$platform:$stage/island.jar" -d "$stage/app-classes" \
-        src/*.java "$stage/generated/local/droplet/poc/R.java"
+    javac --release 8 -classpath "$platform:$stage/island.jar:$shizuku_classpath" -d "$stage/app-classes" \
+        src/*.java "$stage/generated/local/droplet/poc/"*.java
     jar cf "$stage/app.jar" -C "$stage/app-classes" .
     "$tools/d8" --min-api 26 --lib "$platform" --output "$stage/dex" \
-        "$stage/app.jar" "$stage/island.jar"
+        "$stage/app.jar" "$stage/island.jar" "${shizuku_jars[@]}"
     (cd "$stage/dex" && zip -jq "$stage/unsigned.apk" classes.dex)
     "$tools/zipalign" -f 4 "$stage/unsigned.apk" "$stage/aligned.apk"
 

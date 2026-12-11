@@ -9,8 +9,13 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PathMeasure;
+import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -23,8 +28,21 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
 final class NotchExpansion extends FrameLayout {
+    private static final long PIN_FEEDBACK_MS = 1500L;
+    private static final long CHIP_SLIDE_MS = 220L;
+    private static final boolean LOCK_EDGE_LIGHT_ENABLED = false;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path outline = new Path();
+    private final Paint lockLight = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path lockEdge = new Path();
+    private final Path lockLightSegment = new Path();
+    private final PathMeasure lockEdgeMeasure = new PathMeasure();
+    private final LinearGradient lockLightGradient = new LinearGradient(0f, 0f, 1f, 0f,
+            new int[]{Color.TRANSPARENT, 0x55ffffff, Color.WHITE},
+            new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP);
+    private final Matrix lockLightMatrix = new Matrix();
+    private final float[] lockLightStart = new float[2];
+    private final float[] lockLightEnd = new float[2];
     private final PathInterpolator easing = new PathInterpolator(0.24f, 0f, 0.18f, 1f);
     private final int compactWidth;
     private final int compactHeight;
@@ -49,6 +67,11 @@ final class NotchExpansion extends FrameLayout {
     private float progress;
     private ValueAnimator swapMotion;
     private ObjectAnimator pressMotion;
+    private ValueAnimator lockLightMotion;
+    private float lockLightProgress;
+    private Drawable pinFeedback;
+    private ValueAnimator pinFeedbackMotion;
+    private float pinFeedbackReveal;
     private View outgoingContent;
     private View incomingChip;
 
@@ -63,6 +86,9 @@ final class NotchExpansion extends FrameLayout {
         density = getResources().getDisplayMetrics().density;
         chipSize = Math.min(Math.min(Math.round(44 * density), compactHeight - Math.round(8 * density)), chipLane);
         paint.setColor(Color.BLACK);
+        lockLight.setColor(Color.WHITE);
+        lockLight.setStyle(Paint.Style.STROKE);
+        lockLight.setStrokeCap(Paint.Cap.ROUND);
         setWillNotDraw(false);
         setEntry(entry);
     }
@@ -214,7 +240,7 @@ final class NotchExpansion extends FrameLayout {
     private void animateChipTo(float target, Runnable finish) {
         stopChipMotion();
         chipMotion = ValueAnimator.ofFloat(chipExtension, target);
-        chipMotion.setDuration(220);
+        chipMotion.setDuration(CHIP_SLIDE_MS);
         chipMotion.setInterpolator(easing);
         chipMotion.addUpdateListener(frame -> {
             chipExtension = (float) frame.getAnimatedValue();
@@ -278,6 +304,60 @@ final class NotchExpansion extends FrameLayout {
         pressMotion.setDuration(380);
         pressMotion.setInterpolator(new LinearInterpolator());
         pressMotion.start();
+    }
+
+    void showPinFeedback(boolean pinned) {
+        float start = pinFeedbackReveal;
+        stopPinFeedbackMotion();
+        pinFeedback = getContext().getDrawable(pinned ? R.drawable.ic_notch_pinned : R.drawable.ic_notch_unpinned);
+        pinFeedbackMotion = ValueAnimator.ofFloat(0f, PIN_FEEDBACK_MS);
+        pinFeedbackMotion.setInterpolator(new LinearInterpolator());
+        pinFeedbackMotion.setDuration(PIN_FEEDBACK_MS);
+        pinFeedbackMotion.addUpdateListener(frame -> {
+            float elapsed = (float) frame.getAnimatedValue();
+            if (elapsed < CHIP_SLIDE_MS) {
+                pinFeedbackReveal = lerp(start, 1f, easing.getInterpolation(elapsed / CHIP_SLIDE_MS));
+            } else {
+                float remaining = Math.min(1f, (PIN_FEEDBACK_MS - elapsed) / CHIP_SLIDE_MS);
+                pinFeedbackReveal = 1f - easing.getInterpolation(1f - remaining);
+            }
+            rebuildOutline();
+            invalidate();
+        });
+        pinFeedbackMotion.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                pinFeedbackMotion = null;
+                pinFeedback = null;
+                pinFeedbackReveal = 0f;
+                rebuildOutline();
+                invalidate();
+            }
+        });
+        pinFeedbackMotion.start();
+        if (LOCK_EDGE_LIGHT_ENABLED && pinned) {
+            flashLockEdge();
+        }
+    }
+
+    private void flashLockEdge() {
+        if (lockLightMotion != null) {
+            lockLightMotion.cancel();
+        }
+        lockLightProgress = 0f;
+        lockLightMotion = ValueAnimator.ofFloat(0f, 1f);
+        lockLightMotion.setDuration(300L);
+        lockLightMotion.setInterpolator(new LinearInterpolator());
+        lockLightMotion.addUpdateListener(frame -> {
+            lockLightProgress = (float) frame.getAnimatedValue();
+            invalidate();
+        });
+        lockLightMotion.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                lockLightMotion = null;
+                invalidate();
+            }
+        });
+        lockLightMotion.start();
     }
 
     private static PropertyValuesHolder pressScale(android.util.Property<View, Float> property,
@@ -415,8 +495,9 @@ final class NotchExpansion extends FrameLayout {
     }
 
     private void rebuildOutline() {
-        float left = leftEdge();
-        float right = rightEdge();
+        float pinExtension = chipLane * pinFeedbackReveal * pinFeedbackSide();
+        float left = leftEdge() + Math.min(0f, pinExtension);
+        float right = rightEdge() + Math.max(0f, pinExtension);
         float bottom = visibleHeight();
         float innerLeft = left + 5f * density;
         float innerRight = right - 5f * density;
@@ -435,10 +516,88 @@ final class NotchExpansion extends FrameLayout {
         outline.lineTo(innerLeft, lip);
         outline.cubicTo(innerLeft, 4f * density, innerLeft - density, 0f, left, 0f);
         outline.close();
+
+        if (LOCK_EDGE_LIGHT_ENABLED) {
+            lockEdge.reset();
+            lockEdge.moveTo(innerLeft, lip);
+            lockEdge.lineTo(innerLeft, bottom - corner);
+            lockEdge.quadTo(innerLeft, bottom, innerLeft + corner, bottom);
+            lockEdge.lineTo((left + right) / 2f, bottom);
+            lockEdgeMeasure.setPath(lockEdge, false);
+        }
     }
 
     @Override protected void onDraw(Canvas canvas) {
         canvas.drawPath(outline, paint);
+        if (lockLightMotion != null) {
+            drawLockEdge(canvas);
+        }
+        if (pinFeedback != null) {
+            drawPinFeedback(canvas);
+        }
+    }
+
+    private void drawPinFeedback(Canvas canvas) {
+        int direction = pinFeedbackSide();
+        float edge = direction < 0 ? leftEdge() : rightEdge();
+        float extent = chipLane * pinFeedbackReveal * direction;
+        int size = Math.min(Math.round(22f * density), chipLane);
+        int x = Math.round(edge + extent / 2f - size / 2f);
+        int y = (compactHeight - size) / 2;
+        pinFeedback.setBounds(x, y, x + size, y + size);
+        pinFeedback.setAlpha(Math.round(255f * pinFeedbackReveal));
+        int save = canvas.save();
+        canvas.clipPath(outline);
+        canvas.clipRect(edge + Math.min(0f, extent), 0f, edge + Math.max(0f, extent), visibleHeight());
+        pinFeedback.draw(canvas);
+        canvas.restoreToCount(save);
+    }
+
+    private int pinFeedbackSide() {
+        return chip == null ? 1 : -chipSide;
+    }
+
+    private void drawLockEdge(Canvas canvas) {
+        float center = (leftEdge() + rightEdge()) / 2f;
+        float length = lockEdgeMeasure.getLength();
+        float trail = Math.min(55f * density, 0.6f * length);
+        float travel = Math.min(1f, lockLightProgress / 0.8f);
+        float head = lerp(4f * density, length, travel);
+        float alpha = Math.min(1f, Math.min(lockLightProgress / 0.10f, (1f - lockLightProgress) / 0.22f));
+
+        float start = Math.max(0f, head - trail);
+        lockLightSegment.reset();
+        if (!lockEdgeMeasure.getSegment(start, head, lockLightSegment, true)) {
+            return;
+        }
+        lockEdgeMeasure.getPosTan(start, lockLightStart, null);
+        lockEdgeMeasure.getPosTan(head, lockLightEnd, null);
+        float dx = lockLightEnd[0] - lockLightStart[0];
+        float dy = lockLightEnd[1] - lockLightStart[1];
+        lockLightMatrix.setScale((float) Math.hypot(dx, dy), 1f);
+        lockLightMatrix.postRotate((float) Math.toDegrees(Math.atan2(dy, dx)));
+        lockLightMatrix.postTranslate(lockLightStart[0], lockLightStart[1]);
+        lockLightGradient.setLocalMatrix(lockLightMatrix);
+        lockLight.setShader(lockLightGradient);
+
+        int save = canvas.save();
+        canvas.clipPath(outline);
+        drawLockLightTrail(canvas, alpha);
+        canvas.scale(-1f, 1f, center, 0f);
+        drawLockLightTrail(canvas, alpha);
+        canvas.restoreToCount(save);
+    }
+
+    private void drawLockLightTrail(Canvas canvas, float opacity) {
+        drawLockLightStroke(canvas, 13f, 28f * opacity);
+        drawLockLightStroke(canvas, 6f, 95f * opacity);
+        drawLockLightStroke(canvas, 2.6f, 255f * opacity);
+    }
+
+    private void drawLockLightStroke(Canvas canvas, float widthDp, float alpha) {
+        lockLight.setStrokeWidth(widthDp * density);
+        lockLight.setAlpha(Math.round(alpha));
+        canvas.drawPath(lockLightSegment, lockLight);
     }
 
     @Override protected void dispatchDraw(Canvas canvas) {
@@ -449,6 +608,12 @@ final class NotchExpansion extends FrameLayout {
     }
 
     @Override protected void onDetachedFromWindow() {
+        stopPinFeedbackMotion();
+        pinFeedback = null;
+        pinFeedbackReveal = 0f;
+        if (lockLightMotion != null) {
+            lockLightMotion.cancel();
+        }
         if (pressMotion != null) {
             pressMotion.cancel();
             pressMotion = null;
@@ -462,6 +627,14 @@ final class NotchExpansion extends FrameLayout {
         }
         animate().cancel();
         super.onDetachedFromWindow();
+    }
+
+    private void stopPinFeedbackMotion() {
+        if (pinFeedbackMotion != null) {
+            pinFeedbackMotion.removeAllListeners();
+            pinFeedbackMotion.cancel();
+            pinFeedbackMotion = null;
+        }
     }
 
     private void stopChipMotion() {

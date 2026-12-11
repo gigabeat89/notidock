@@ -9,18 +9,28 @@ import android.graphics.drawable.Drawable;
 import android.media.MediaDescription;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
+import android.media.session.MediaSession;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.os.Handler;
+import android.os.Looper;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.text.TextUtils;
 
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 public final class NowPlaying extends NotificationListenerService {
     private static NowPlaying connected;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Map<MediaSession.Token, TrackWatch> trackWatches = new HashMap<>();
+    private final MediaSessionManager.OnActiveSessionsChangedListener activeSessions = this::watchSessions;
+    private MediaSessionManager sessionManager;
     private String recordingKey;
 
     @Override
@@ -41,6 +51,17 @@ public final class NowPlaying extends NotificationListenerService {
     @Override
     public void onListenerConnected() {
         connected = this;
+        if (sessionManager == null) {
+            MediaSessionManager manager = getSystemService(MediaSessionManager.class);
+            try {
+                manager.addOnActiveSessionsChangedListener(activeSessions,
+                        new ComponentName(this, NowPlaying.class), main);
+                sessionManager = manager;
+                watchSessions(sessions(this));
+            } catch (SecurityException unavailable) {
+                // Access can be revoked while the listener is connecting.
+            }
+        }
     }
 
     @Override
@@ -48,12 +69,96 @@ public final class NowPlaying extends NotificationListenerService {
         if (connected == this) {
             connected = null;
         }
+        if (sessionManager != null) {
+            sessionManager.removeOnActiveSessionsChangedListener(activeSessions);
+            sessionManager = null;
+        }
+        for (TrackWatch watch : trackWatches.values()) {
+            watch.session.unregisterCallback(watch);
+        }
+        trackWatches.clear();
     }
 
     @Override
     public void onDestroy() {
         onListenerDisconnected();
         super.onDestroy();
+    }
+
+    private void watchSessions(List<MediaController> sessions) {
+        if (sessionManager == null) {
+            return;
+        }
+        Set<MediaSession.Token> active = new HashSet<>();
+        if (sessions != null) {
+            for (MediaController session : sessions) {
+                MediaSession.Token token = session.getSessionToken();
+                active.add(token);
+                if (!trackWatches.containsKey(token)) {
+                    TrackWatch watch = new TrackWatch(session);
+                    trackWatches.put(token, watch);
+                    session.registerCallback(watch, main);
+                }
+            }
+        }
+        trackWatches.entrySet().removeIf(entry -> {
+            if (active.contains(entry.getKey())) {
+                return false;
+            }
+            TrackWatch watch = entry.getValue();
+            watch.session.unregisterCallback(watch);
+            return true;
+        });
+    }
+
+    private final class TrackWatch extends MediaController.Callback {
+        private final MediaController session;
+        private String song;
+        private boolean newSong;
+
+        TrackWatch(MediaController session) {
+            this.session = session;
+            song = songKey(session.getMetadata());
+        }
+
+        @Override public void onMetadataChanged(MediaMetadata metadata) {
+            String updated = songKey(metadata);
+            if (updated != null && !updated.equals(song)) {
+                newSong = song != null;
+                song = updated;
+                showIfReady(session.getPlaybackState());
+            }
+        }
+
+        @Override public void onPlaybackStateChanged(PlaybackState state) {
+            showIfReady(state);
+        }
+
+        private void showIfReady(PlaybackState state) {
+            boolean playing = isPlaying(state);
+            if (newSong && (playing || (state != null && state.getState() == PlaybackState.STATE_PAUSED))) {
+                newSong = false;
+                if (connected == NowPlaying.this && MainActivity.trackChangeNotifications(NowPlaying.this)) {
+                    StatusBarGestureService.trackChanged(describe(NowPlaying.this, session, playing));
+                }
+            }
+        }
+    }
+
+    private static String songKey(MediaMetadata metadata) {
+        if (metadata == null) {
+            return null;
+        }
+        MediaDescription description = metadata.getDescription();
+        CharSequence title = metadata.getText(MediaMetadata.METADATA_KEY_TITLE);
+        if (TextUtils.isEmpty(title)) {
+            title = description.getTitle();
+        }
+        CharSequence artist = metadata.getText(MediaMetadata.METADATA_KEY_ARTIST);
+        if (TextUtils.isEmpty(artist)) {
+            artist = description.getSubtitle();
+        }
+        return TextUtils.isEmpty(title) ? null : title.toString() + "\u0000" + (artist == null ? "" : artist);
     }
 
     static final class Track {
@@ -91,7 +196,7 @@ public final class NowPlaying extends NotificationListenerService {
                 return track;
             }
             return new Track(null, false, null, "Now Playing",
-                    hasAccess ? "Nothing is playing" : "Enable Notification access in Droplet", 0);
+                    hasAccess ? "Nothing is playing" : "Enable Notification access in NotiDock", 0);
         }
     }
 

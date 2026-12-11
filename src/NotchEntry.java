@@ -23,9 +23,9 @@ final class NotchEntry {
     final NowPlaying.Snapshot media;
     private final int battery;
     private final boolean pencil;
-    private final Drawable art;
+    final Drawable art;
     private final CharSequence title;
-    private final CharSequence message;
+    final CharSequence message;
     private final Drawable statusIcon;
     boolean expanded;
 

@@ -1,6 +1,9 @@
 package local.droplet.poc;
 
 import android.accessibilityservice.AccessibilityService;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ObjectAnimator;
 import android.app.ActivityOptions;
 import android.app.KeyguardManager;
 import android.app.PendingIntent;
@@ -27,6 +30,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.LinearLayout;
@@ -53,6 +57,10 @@ public final class StatusBarGestureService extends AccessibilityService {
     private static final long NOTCH_IDLE_MS = 5000L;
     private static final long HANDOFF_IDLE_MS = 3550L;
     private static final long PINNED_PLAYBACK_CHECK_MS = 650L;
+    private static final String HUAWEI_AUDIO_ACCESSORY = "com.huawei.audioaccessorymanager";
+    private static final String HUAWEI_HEADPHONE_POPUP = "com.huawei.audionearby.mvp.view.NearbyActivity";
+    private static final long HEADPHONE_POPUP_EXIT_MS = 350L;
+    private static final long HEADPHONE_POPUP_FALLBACK_MS = 8000L;
 
     private static StatusBarGestureService connected;
 
@@ -60,8 +68,10 @@ public final class StatusBarGestureService extends AccessibilityService {
     private final Runnable idleDismiss = this::onIdleTimeout;
     private final Runnable transientDismiss = this::expireTransientEntry;
     private final Runnable checkPinnedPlayback = this::checkPinnedPlayback;
+    private final Runnable resumeAfterHeadphonePopup = this::resumeAfterHeadphonePopup;
     private WindowManager windows;
     private FrameLayout surface;
+    private ObjectAnimator pencilPopupSlide;
     private View emptyNotchCue;
     private NotchExpansion mediaNotch;
     private NotchEntry primaryEntry;
@@ -78,10 +88,13 @@ public final class StatusBarGestureService extends AccessibilityService {
     private String foregroundApp;
     private final Map<String, Long> lastOpened = new HashMap<>();
     private boolean notch;
+    private boolean headphonePopup;
+    private boolean pencilPopup;
     private boolean notchLocked;
     private boolean wasPlayingLocked;
     private boolean closing;
     private boolean listeningForScreen;
+    private boolean wifiDirectShown;
     private float downX;
     private float downY;
     private boolean singlePointer;
@@ -93,6 +106,116 @@ public final class StatusBarGestureService extends AccessibilityService {
     static boolean showPencil(int batteryLevel) {
         return connected != null && connected.showPencilEntry(new NotchEntry(batteryLevel));
     }
+
+    static void trackChanged(NowPlaying.Track track) {
+        if (connected != null) {
+            connected.showTrackChange(track);
+        }
+    }
+
+    private void showTrackChange(NowPlaying.Track track) {
+        if (notchLocked || showingSystemPopup() || surface == null || closing || isForegroundTrack(track)
+                || MainActivity.selectedStyle(this) != IslandNotification.Style.NOTCH
+                || getSystemService(KeyguardManager.class).isKeyguardLocked()) {
+            return;
+        }
+        if (!open) {
+            showPanel(track);
+            log("Track change shown");
+        } else if (mediaNotch != null) {
+            NotchEntry entry = new NotchEntry(new NowPlaying.Snapshot(track, true, null));
+            if (entry.key.equals(primaryEntry.key) || (secondaryEntry != null && entry.key.equals(secondaryEntry.key))) {
+                if (!expanded) {
+                    restartIdleTimeout();
+                }
+            } else {
+                offerEntry(entry);
+            }
+        }
+    }
+
+    static void yieldToPencilPopup(boolean visible) {
+        if (connected != null && connected.pencilPopup != visible) {
+            connected.pencilPopup = visible;
+            connected.updateSystemPopupVisibility(true);
+            connected.log(visible ? "NotiDock yielding to Huawei pencil popup"
+                    : "Huawei pencil popup display period ended");
+        }
+    }
+
+    private boolean showingSystemPopup() {
+        return headphonePopup || pencilPopup;
+    }
+
+    private void updateSystemPopupVisibility(boolean animatePencil) {
+        boolean hide = showingSystemPopup();
+        if (musicTransition != null) {
+            musicTransition.setVisibility(hide ? View.INVISIBLE : View.VISIBLE);
+        }
+        FrameLayout panel = surface;
+        if (panel != null) {
+            if (animatePencil && !headphonePopup && (mediaNotch != null || emptyNotchCue != null)
+                    && (hide ? panel.getVisibility() == View.VISIBLE : !closing)) {
+                slideForPencilPopup(panel, hide);
+            } else {
+                if (pencilPopupSlide != null) {
+                    cancelPencilPopupSlide();
+                    panel.setTranslationY(0f);
+                }
+                panel.setVisibility(hide ? View.INVISIBLE : View.VISIBLE);
+            }
+        }
+        schedulePinnedPlaybackCheck();
+    }
+
+    private void slideForPencilPopup(FrameLayout panel, boolean hide) {
+        cancelPencilPopupSlide();
+        float aboveScreen = -Math.max(dp(NOTCH_HEIGHT_DP), panel.getHeight());
+        if (panel.getVisibility() != View.VISIBLE) {
+            panel.setTranslationY(aboveScreen);
+            panel.setVisibility(View.VISIBLE);
+        }
+        pencilPopupSlide = ObjectAnimator.ofFloat(panel, View.TRANSLATION_Y, hide ? aboveScreen : 0f);
+        pencilPopupSlide.setDuration(hide ? 85L : 210L);
+        pencilPopupSlide.setInterpolator(hide ? new DecelerateInterpolator(1.8f)
+                : new AccelerateDecelerateInterpolator());
+        pencilPopupSlide.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                pencilPopupSlide = null;
+                if (hide) {
+                    panel.setVisibility(View.INVISIBLE);
+                    panel.setTranslationY(0f);
+                    log("NotiDock slid above Huawei pencil popup");
+                }
+            }
+        });
+        pencilPopupSlide.start();
+    }
+
+    private void cancelPencilPopupSlide() {
+        if (pencilPopupSlide != null) {
+            pencilPopupSlide.removeAllListeners();
+            pencilPopupSlide.cancel();
+            pencilPopupSlide = null;
+        }
+    }
+
+    private void refreshWifiDirect() {
+        NotchEntry entry = WifiDirectStatus.current(this);
+        if (entry == null) {
+            wifiDirectShown = false;
+            removeStatusEntry(WifiDirectStatus.PACKAGE, "Wi-Fi Direct disconnected");
+        } else if (!wifiDirectShown && surface != null
+                && !getSystemService(KeyguardManager.class).isKeyguardLocked()) {
+            wifiDirectShown = offerEntry(entry) || showPanel(null, entry);
+        }
+    }
+
+    private final BroadcastReceiver wifiDirectChanges = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            refreshWifiDirect();
+        }
+    };
 
     static void pencilDetached() {
         if (connected != null) {
@@ -117,22 +240,26 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     private void removePencilEntry() {
         pendingPencil = null;
-        if (closing || mediaNotch == null) {
+        removeStatusEntry(NotchEntry.PENCIL, "Pencil detached");
+    }
+
+    private void removeStatusEntry(String key, String reason) {
+        if (closing || primaryEntry == null) {
             return;
         }
-        if (secondaryEntry != null && NotchEntry.PENCIL.equals(secondaryEntry.key)) {
+        if (secondaryEntry != null && key.equals(secondaryEntry.key)) {
             if (transientEntry == secondaryEntry) {
                 clearTransientTimeout();
             }
             secondaryEntry = null;
             mediaNotch.clearChip();
         }
-        if (NotchEntry.PENCIL.equals(primaryEntry.key)) {
+        if (key.equals(primaryEntry.key)) {
             if (transientEntry == primaryEntry) {
                 clearTransientTimeout();
             }
             if (secondaryEntry == null) {
-                closePanel("Pencil detached");
+                closePanel(reason);
             } else {
                 primaryEntry = secondaryEntry;
                 secondaryEntry = null;
@@ -147,9 +274,12 @@ public final class StatusBarGestureService extends AccessibilityService {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                main.removeCallbacks(resumeAfterHeadphonePopup);
+                headphonePopup = false;
                 removeSurface();
             } else {
                 showHandleWhenUnlocked();
+                refreshWifiDirect();
             }
         }
     };
@@ -169,10 +299,12 @@ public final class StatusBarGestureService extends AccessibilityService {
             } else {
                 registerReceiver(screen, filter);
             }
+            WifiDirectStatus.registerChanges(this, wifiDirectChanges, main);
             listeningForScreen = true;
         }
         Log.i("DropletGestures", "Connected");
         showHandleWhenUnlocked();
+        refreshWifiDirect();
     }
 
     @Override
@@ -183,11 +315,24 @@ public final class StatusBarGestureService extends AccessibilityService {
         }
         String pkg = event.getPackageName().toString();
         String windowClass = event.getClassName().toString();
+        if (HUAWEI_AUDIO_ACCESSORY.equals(pkg)) {
+            if (HUAWEI_HEADPHONE_POPUP.equals(windowClass)) {
+                hideForHeadphonePopup();
+                return;
+            }
+            if (headphonePopup) {
+                return;
+            }
+        }
         // UI views can emit window-state events while their activity is already in PiP.
         if ((getPackageName().equals(pkg) && !MainActivity.class.getName().equals(windowClass))
                 || "com.android.systemui".equals(pkg)
                 || windowClass.startsWith("android.") || windowClass.startsWith("androidx.")) {
             return;
+        }
+        if (headphonePopup) {
+            main.removeCallbacks(resumeAfterHeadphonePopup);
+            main.postDelayed(resumeAfterHeadphonePopup, HEADPHONE_POPUP_EXIT_MS);
         }
         String previous = foregroundApp;
         foregroundApp = pkg;
@@ -205,7 +350,7 @@ public final class StatusBarGestureService extends AccessibilityService {
             return;
         }
         main.postDelayed(() -> {
-            if (!pkg.equals(foregroundApp) || surface == null
+            if (showingSystemPopup() || !pkg.equals(foregroundApp) || surface == null
                     || MainActivity.selectedStyle(this) != IslandNotification.Style.NOTCH) {
                 return;
             }
@@ -221,6 +366,22 @@ public final class StatusBarGestureService extends AccessibilityService {
         }, 120);
     }
 
+    private void hideForHeadphonePopup() {
+        if (!headphonePopup) {
+            headphonePopup = true;
+            updateSystemPopupVisibility(false);
+            log("Droplet hidden for Huawei headphone popup");
+        }
+        main.removeCallbacks(resumeAfterHeadphonePopup);
+        main.postDelayed(resumeAfterHeadphonePopup, HEADPHONE_POPUP_FALLBACK_MS);
+    }
+
+    private void resumeAfterHeadphonePopup() {
+        headphonePopup = false;
+        updateSystemPopupVisibility(false);
+        log("Droplet resumed after Huawei headphone popup");
+    }
+
     @Override
     public void onInterrupt() {}
 
@@ -234,6 +395,7 @@ public final class StatusBarGestureService extends AccessibilityService {
         removeSurface();
         if (listeningForScreen) {
             unregisterReceiver(screen);
+            unregisterReceiver(wifiDirectChanges);
             listeningForScreen = false;
         }
         super.onDestroy();
@@ -248,7 +410,7 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     private void showHandle() {
         removeSurface();
-        FrameLayout handle = newSurface("Open Droplet");
+        FrameLayout handle = newSurface("Open NotiDock");
         handle.setBackgroundColor(Color.TRANSPARENT);
         addSurface(handle, Math.round(panelWidth() * HANDLE_WIDTH_FRACTION), HANDLE_HEIGHT_DP);
         schedulePinnedPlaybackCheck();
@@ -258,25 +420,28 @@ public final class StatusBarGestureService extends AccessibilityService {
         showPanel(departingTrack, null);
     }
 
-    private boolean showPanel(NowPlaying.Track departingTrack, NotchEntry pencilEntry) {
+    private boolean showPanel(NowPlaying.Track departingTrack, NotchEntry statusEntry) {
         IslandNotification.Style style = MainActivity.selectedStyle(this);
-        NowPlaying.Snapshot snapshot = pencilEntry != null ? null : departingTrack == null
+        NowPlaying.Snapshot snapshot = statusEntry != null ? null : departingTrack == null
                 ? NowPlaying.current(this, lastOpened)
                 : new NowPlaying.Snapshot(departingTrack, true, null);
+        if (snapshot != null && snapshot.track == null && snapshot.recording == null) {
+            statusEntry = WifiDirectStatus.current(this);
+        }
         if (style == IslandNotification.Style.NOTCH && snapshot != null && isForegroundTrack(snapshot.track)) {
             return true;
         }
         if (style == IslandNotification.Style.NOTCH && !open && surface != null
-                && snapshot != null && snapshot.hasAccess && MediaPanel.height(snapshot) == 0) {
+                && statusEntry == null && snapshot != null && snapshot.hasAccess && MediaPanel.height(snapshot) == 0) {
             playEmptyNotchCue();
             return true;
         }
         removeSurface();
-        FrameLayout panel = newSurface("Droplet. Tap for controls or swipe down for system notifications.");
+        FrameLayout panel = newSurface("NotiDock. Tap for controls or swipe down for system notifications.");
         int height = style == IslandNotification.Style.NOTCH ? NOTCH_HEIGHT_DP : ISLAND_HEIGHT_DP;
         notch = style == IslandNotification.Style.NOTCH;
         if (notch) {
-            primaryEntry = pencilEntry == null ? new NotchEntry(snapshot) : pencilEntry;
+            primaryEntry = statusEntry == null ? new NotchEntry(snapshot) : statusEntry;
             canExpand = primaryEntry.canExpand();
             int displayWidth = getResources().getDisplayMetrics().widthPixels;
             int lane = Math.min(dp(64), displayWidth / 7);
@@ -284,6 +449,7 @@ public final class StatusBarGestureService extends AccessibilityService {
             mediaNotch = new NotchExpansion(this, primaryEntry, Math.min(panelWidth(), expandedWidth),
                     dp(NOTCH_HEIGHT_DP), expandedWidth, maximumPanelHeight(), lane);
             panel.addView(mediaNotch, new FrameLayout.LayoutParams(-1, -1));
+            panel.setHapticFeedbackEnabled(false);
             panel.setOnLongClickListener(this::toggleNotchLock);
         }
         // Reserve both sides up front to keep the primary card centered during a swap.
@@ -293,10 +459,14 @@ public final class StatusBarGestureService extends AccessibilityService {
             return false;
         }
         open = true;
-        handoff = departingTrack != null || pencilEntry != null;
-        log(pencilEntry == null ? "Panel opened" : "Pencil panel opened");
+        handoff = departingTrack != null || statusEntry != null;
+        log(statusEntry == null ? "Panel opened" : "Status panel opened: " + statusEntry.key);
         if (mediaNotch != null) {
             mediaNotch.reveal(handoff);
+        } else if (statusEntry != null) {
+            primaryEntry = statusEntry;
+            IslandNotification.showStatusPanel(panel, statusEntry.art, statusEntry.label(),
+                    statusEntry.message, null, style);
         } else {
             NowPlaying.Track track = snapshot.summary();
             canExpand = track.session != null || snapshot.recording != null;
@@ -464,7 +634,7 @@ public final class StatusBarGestureService extends AccessibilityService {
             }
             int width = Math.min(dp(356), getResources().getDisplayMetrics().widthPixels);
             removeSurface();
-            FrameLayout panel = newSurface("Droplet controls");
+            FrameLayout panel = newSurface("NotiDock controls");
             panel.addView(controls, new FrameLayout.LayoutParams(-1, -1));
             if (!addSurface(panel, width, visibleHeight)) {
                 showHandle();
@@ -489,7 +659,7 @@ public final class StatusBarGestureService extends AccessibilityService {
         NotchExpansion expansion = mediaNotch;
         primaryEntry.expanded = true;
         resizeNotch(expansion.expandedHeight());
-        panel.setContentDescription("Droplet controls");
+        panel.setContentDescription("NotiDock controls");
         panel.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
             @Override public boolean onPreDraw() {
                 panel.getViewTreeObserver().removeOnPreDrawListener(this);
@@ -538,6 +708,7 @@ public final class StatusBarGestureService extends AccessibilityService {
             clearTransientTimeout();
         }
         mediaNotch.animatePress();
+        mediaNotch.showPinFeedback(notchLocked);
         restartIdleTimeout();
         schedulePinnedPlaybackCheck();
         log(notchLocked ? "Notch locked" : "Notch unlocked");
@@ -565,14 +736,14 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     private void schedulePinnedPlaybackCheck() {
         main.removeCallbacks(checkPinnedPlayback);
-        if (notchLocked && surface != null
+        if (!showingSystemPopup() && notchLocked && surface != null
                 && MainActivity.selectedStyle(this) == IslandNotification.Style.NOTCH) {
             main.postDelayed(checkPinnedPlayback, PINNED_PLAYBACK_CHECK_MS);
         }
     }
 
     private void checkPinnedPlayback() {
-        if (!notchLocked || surface == null
+        if (showingSystemPopup() || !notchLocked || surface == null
                 || MainActivity.selectedStyle(this) != IslandNotification.Style.NOTCH) {
             return;
         }
@@ -834,6 +1005,9 @@ public final class StatusBarGestureService extends AccessibilityService {
             }
 
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                if (showingSystemPopup()) {
+                    return true;
+                }
                 int action = event.getActionMasked();
                 if (action == MotionEvent.ACTION_OUTSIDE) {
                     collapseControlsFromOutside(this);
@@ -1002,7 +1176,7 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     private void restartIdleTimeout() {
         main.removeCallbacks(idleDismiss);
-        if (open && notch && !closing && (!isPlayingLocked() || expanded)) {
+        if (open && (notch || primaryEntry != null) && !closing && (!isPlayingLocked() || expanded)) {
             main.postDelayed(idleDismiss, handoff ? HANDOFF_IDLE_MS : NOTCH_IDLE_MS);
         }
     }
@@ -1084,6 +1258,9 @@ public final class StatusBarGestureService extends AccessibilityService {
             layout.setFitInsetsTypes(0);
         }
         try {
+            if (showingSystemPopup()) {
+                frame.setVisibility(View.INVISIBLE);
+            }
             windows.addView(frame, layout);
             surface = frame;
             return true;
@@ -1095,6 +1272,7 @@ public final class StatusBarGestureService extends AccessibilityService {
     }
 
     private void removeSurface() {
+        cancelPencilPopupSlide();
         main.removeCallbacks(idleDismiss);
         main.removeCallbacks(checkPinnedPlayback);
         clearTransientTimeout();
