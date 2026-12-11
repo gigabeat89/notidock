@@ -59,6 +59,7 @@ public final class StatusBarGestureService extends AccessibilityService {
     private static final long HEADPHONE_POPUP_EXIT_MS = 350L;
     private static final long HEADPHONE_POPUP_FALLBACK_MS = 8000L;
     private static final long TOP_POPUP_EXIT_MS = 450L;
+    private static final long POPUP_FADE_MS = 55L;
 
     private static StatusBarGestureService connected;
 
@@ -70,7 +71,7 @@ public final class StatusBarGestureService extends AccessibilityService {
     private final Runnable clearTopSystemPopup = () -> setTopSystemPopup(false);
     private WindowManager windows;
     private FrameLayout surface;
-    private ObjectAnimator popupSlide;
+    private ObjectAnimator popupMotion;
     private ValueAnimator styleMotion;
     private NotchExpansion mediaNotch;
     private NotchEntry primaryEntry;
@@ -223,16 +224,16 @@ public final class StatusBarGestureService extends AccessibilityService {
         }
         FrameLayout panel = surface;
         if (panel != null) {
-            boolean canSlide = hide
-                    ? pencilPopup && !headphonePopup && !topSystemPopup && !notificationShade
-                            && panel.getVisibility() == View.VISIBLE
-                    : !closing && (panel.getVisibility() != View.VISIBLE || popupSlide != null);
-            if (animate && mediaNotch != null && canSlide) {
-                slideForSystemPopup(panel, hide);
+            boolean canAnimate = !closing && !notificationShade && mediaNotch != null
+                    && (hide ? panel.getVisibility() == View.VISIBLE
+                            : panel.getVisibility() != View.VISIBLE || popupMotion != null);
+            if (animate && canAnimate) {
+                animateForSystemPopup(panel, hide);
             } else {
-                if (popupSlide != null) {
-                    cancelPopupSlide();
+                if (popupMotion != null) {
+                    cancelPopupMotion();
                     panel.setTranslationY(0f);
+                    panel.setAlpha(1f);
                 }
                 panel.setVisibility(hide ? View.INVISIBLE : View.VISIBLE);
             }
@@ -243,37 +244,41 @@ public final class StatusBarGestureService extends AccessibilityService {
         }
     }
 
-    private void slideForSystemPopup(FrameLayout panel, boolean hide) {
-        cancelPopupSlide();
-        float aboveScreen = -Math.max(dp(NOTCH_HEIGHT_DP), panel.getHeight());
-        if (panel.getVisibility() != View.VISIBLE) {
-            panel.setTranslationY(aboveScreen);
+    private void animateForSystemPopup(FrameLayout panel, boolean hide) {
+        cancelPopupMotion();
+        if (hide) {
+            popupMotion = ObjectAnimator.ofFloat(panel, View.ALPHA, 0f);
+            popupMotion.setDuration(POPUP_FADE_MS);
+            popupMotion.setInterpolator(new DecelerateInterpolator(2.4f));
+        } else {
+            panel.setTranslationY(-Math.max(dp(NOTCH_HEIGHT_DP), panel.getHeight()));
+            panel.setAlpha(1f);
             panel.setVisibility(View.VISIBLE);
+            popupMotion = ObjectAnimator.ofFloat(panel, View.TRANSLATION_Y, 0f);
+            popupMotion.setDuration(210L);
+            popupMotion.setInterpolator(new AccelerateDecelerateInterpolator());
         }
-        popupSlide = ObjectAnimator.ofFloat(panel, View.TRANSLATION_Y, hide ? aboveScreen : 0f);
-        popupSlide.setDuration(hide ? 85L : 210L);
-        popupSlide.setInterpolator(hide ? new DecelerateInterpolator(1.8f)
-                : new AccelerateDecelerateInterpolator());
-        popupSlide.addListener(new AnimatorListenerAdapter() {
+        popupMotion.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
-                popupSlide = null;
+                popupMotion = null;
                 if (hide) {
                     panel.setVisibility(View.INVISIBLE);
+                    panel.setAlpha(1f);
                     panel.setTranslationY(0f);
-                    log("NotiDock slid above Huawei pencil popup");
+                    log("NotiDock faded out for system popup");
                 } else {
                     log("NotiDock slid back after system popup");
                 }
             }
         });
-        popupSlide.start();
+        popupMotion.start();
     }
 
-    private void cancelPopupSlide() {
-        if (popupSlide != null) {
-            popupSlide.removeAllListeners();
-            popupSlide.cancel();
-            popupSlide = null;
+    private void cancelPopupMotion() {
+        if (popupMotion != null) {
+            popupMotion.removeAllListeners();
+            popupMotion.cancel();
+            popupMotion = null;
         }
     }
 
@@ -516,8 +521,8 @@ public final class StatusBarGestureService extends AccessibilityService {
     private void setTopSystemPopup(boolean visible) {
         if (topSystemPopup == visible) return;
         topSystemPopup = visible;
-        updateSystemPopupVisibility(!visible);
-        log(visible ? "NotiDock hidden for top system popup" : "Top system popup cleared");
+        updateSystemPopupVisibility(true);
+        log(visible ? "Top system popup detected" : "Top system popup cleared");
     }
 
     private void updateNotificationShade(boolean visible) {
@@ -550,7 +555,7 @@ public final class StatusBarGestureService extends AccessibilityService {
     private void hideForHeadphonePopup() {
         if (!headphonePopup) {
             headphonePopup = true;
-            updateSystemPopupVisibility(false);
+            updateSystemPopupVisibility(true);
             log("Droplet hidden for Huawei headphone popup");
         }
         main.removeCallbacks(resumeAfterHeadphonePopup);
@@ -559,7 +564,7 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     private void resumeAfterHeadphonePopup() {
         headphonePopup = false;
-        updateSystemPopupVisibility(false);
+        updateSystemPopupVisibility(true);
         log("Droplet resumed after Huawei headphone popup");
     }
 
@@ -1440,7 +1445,7 @@ public final class StatusBarGestureService extends AccessibilityService {
     }
 
     private void removeSurface() {
-        cancelPopupSlide();
+        cancelPopupMotion();
         if (styleMotion != null) {
             styleMotion.cancel();
             styleMotion = null;
