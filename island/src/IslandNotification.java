@@ -12,7 +12,19 @@ import android.widget.FrameLayout;
 
 /** A short-lived notification card. Call from the main thread. */
 public final class IslandNotification {
-    public enum Style { ISLAND, NOTCH }
+    public enum Style {
+        ISLAND(7), NOTCH(0);
+
+        private final int topOffsetDp;
+
+        Style(int topOffsetDp) {
+            this.topOffsetDp = topOffsetDp;
+        }
+
+        public int topOffsetDp() {
+            return topOffsetDp;
+        }
+    }
 
     private static final Object IN_APP_TAG = new Object();
     private static final Object STATUS_PANEL_TAG = new Object();
@@ -180,6 +192,6 @@ public final class IslandNotification {
     }
 
     private static int topOffset(Context context, Style style) {
-        return style == Style.NOTCH ? 0 : dp(context, IslandCard.TOP_DP);
+        return dp(context, style.topOffsetDp());
     }
 }

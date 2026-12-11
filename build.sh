@@ -62,6 +62,21 @@ if [[ "${1:-}" != "--library-only" ]]; then
         --out "$stage/Droplet-PoC.apk" "$stage/aligned.apk"
     "$tools/apksigner" verify "$stage/Droplet-PoC.apk"
     cp "$stage/Droplet-PoC.apk" build/
+
+    if [[ "${1:-}" == "--with-notification-test-app" ]]; then
+        mkdir -p "$stage"/{test-classes,test-dex}
+        javac --release 8 -classpath "$platform" -d "$stage/test-classes" notification-test-app/*.java
+        jar cf "$stage/test.jar" -C "$stage/test-classes" .
+        "$tools/d8" --min-api 26 --lib "$platform" --output "$stage/test-dex" "$stage/test.jar"
+        "$tools/aapt2" link -I "$platform" --manifest notification-test-app/AndroidManifest.xml \
+            -o "$stage/test-unsigned.apk"
+        (cd "$stage/test-dex" && zip -jq "$stage/test-unsigned.apk" classes.dex)
+        "$tools/zipalign" -f 4 "$stage/test-unsigned.apk" "$stage/test-aligned.apk"
+        "$tools/apksigner" sign --ks build/debug.keystore --ks-pass pass:android \
+            --out "$stage/NotiDock-Test.apk" "$stage/test-aligned.apk"
+        "$tools/apksigner" verify "$stage/NotiDock-Test.apk"
+        cp "$stage/NotiDock-Test.apk" build/
+    fi
 fi
 
 cp "$stage/IslandNotification.aar" build/

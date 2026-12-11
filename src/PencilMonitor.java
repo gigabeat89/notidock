@@ -104,6 +104,7 @@ final class PencilMonitor {
                     attached = false;
                     pendingDisplay = false;
                     Log.i("DropletPencil", "Detached");
+                    DiagLog.record("M-Pencil detached");
                     deliver(onDetach);
                 }
             } else if (coilDetected || "true".equals(state)) {
@@ -143,6 +144,7 @@ final class PencilMonitor {
             pendingDisplay = false;
             int batteryLevel = readBatteryLevel(resolver);
             Log.i("DropletPencil", "Attached, battery=" + batteryLevel);
+            DiagLog.record("M-Pencil attached");
             deliver(() -> onAttach.show(batteryLevel));
         }
 

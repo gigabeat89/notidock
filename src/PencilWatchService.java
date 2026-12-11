@@ -184,5 +184,6 @@ public final class PencilWatchService extends Service {
         boolean shown = IslandNotification.showStatusOverlay(this, getDrawable(R.drawable.pen_widget_tip),
                 "M-Pencil", message, bolt, MainActivity.selectedStyle(this));
         Log.i("DropletPencil", "Overlay shown=" + shown);
+        DiagLog.record(shown ? "M-Pencil card shown" : "M-Pencil card skipped");
     }
 }

@@ -8,6 +8,8 @@ import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.media.session.MediaController;
+import android.media.session.PlaybackState;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -17,9 +19,11 @@ import android.widget.TextView;
 
 final class NotchEntry {
     static final String PENCIL = "m-pencil";
+    static final String APP_NOTICE = "notification:";
     private static final int CHARGING_GREEN = 0xff6deba3;
 
     final String key;
+    final String notificationKey;
     final NowPlaying.Snapshot media;
     private final int battery;
     private final boolean pencil;
@@ -31,6 +35,7 @@ final class NotchEntry {
 
     NotchEntry(NowPlaying.Snapshot media) {
         this.media = media;
+        notificationKey = null;
         key = media.track != null ? media.track.session.getPackageName()
                 : media.recording != null ? media.recording.getPackageName() : "now-playing";
         battery = -1;
@@ -42,16 +47,22 @@ final class NotchEntry {
     }
 
     NotchEntry(int battery) {
-        this(PENCIL, null, "M-Pencil", null, null, battery);
+        this(PENCIL, null, "M-Pencil", null, null, battery, null);
     }
 
     NotchEntry(String key, Drawable art, CharSequence title, CharSequence message, Drawable statusIcon) {
-        this(key, art, title, message, statusIcon, -1);
+        this(key, art, title, message, statusIcon, -1, null);
+    }
+
+    NotchEntry(String packageName, String notificationKey, Drawable art, CharSequence title,
+            CharSequence message) {
+        this(APP_NOTICE + packageName, art, title, message, null, -1, notificationKey);
     }
 
     private NotchEntry(String key, Drawable art, CharSequence title, CharSequence message,
-            Drawable statusIcon, int battery) {
+            Drawable statusIcon, int battery, String notificationKey) {
         this.key = key;
+        this.notificationKey = notificationKey;
         this.art = art;
         this.title = title;
         this.message = message;
@@ -178,9 +189,12 @@ final class NotchEntry {
         status.addView(percentage, percentageLayout);
     }
 
-    View chip(Context context) {
+    View chip(Context context, boolean left) {
         if (pencil) {
             return new PencilTile(context, battery);
+        }
+        if (!left && canExpand()) {
+            return new MusicChip(context, media.track.session);
         }
         ImageView icon = new ImageView(context);
         Drawable drawable;
@@ -198,6 +212,54 @@ final class NotchEntry {
         background.setCornerRadius(dp(context, 11));
         icon.setBackground(background);
         return icon;
+    }
+
+    private static final class MusicChip extends ImageView {
+        private final MediaController session;
+        private final PlayingEqualizer waveform = new PlayingEqualizer();
+        private final MediaController.Callback callback = new MediaController.Callback() {
+            @Override public void onPlaybackStateChanged(PlaybackState state) {
+                updateWaveform(NowPlaying.isPlaying(state));
+            }
+
+            @Override public void onSessionDestroyed() {
+                waveform.stop();
+            }
+        };
+
+        MusicChip(Context context, MediaController session) {
+            super(context);
+            this.session = session;
+            int padding = dp(context, 7);
+            setPadding(padding, padding, padding, padding);
+            setImageDrawable(waveform);
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            session.registerCallback(callback);
+            updateWaveform(NowPlaying.isPlaying(session.getPlaybackState()));
+        }
+
+        @Override public void onVisibilityAggregated(boolean visible) {
+            super.onVisibilityAggregated(visible);
+            updateWaveform(visible && NowPlaying.isPlaying(session.getPlaybackState()));
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            session.unregisterCallback(callback);
+            waveform.stop();
+            super.onDetachedFromWindow();
+        }
+
+        private void updateWaveform(boolean playing) {
+            boolean animate = playing && isAttachedToWindow() && isShown();
+            if (animate && !waveform.isRunning()) {
+                waveform.start();
+            } else if (!animate && waveform.isRunning()) {
+                waveform.stop();
+            }
+        }
     }
 
     private static TextView text(Context context, CharSequence value, int size, int color) {

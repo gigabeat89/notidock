@@ -1,5 +1,7 @@
 package local.droplet.poc;
 
+import android.app.Notification;
+import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -14,6 +16,7 @@ import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Bundle;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.text.TextUtils;
@@ -32,17 +35,69 @@ public final class NowPlaying extends NotificationListenerService {
     private final MediaSessionManager.OnActiveSessionsChangedListener activeSessions = this::watchSessions;
     private MediaSessionManager sessionManager;
     private String recordingKey;
+    private final Map<String, String> forwardedNotices = new HashMap<>();
 
     @Override
     public void onNotificationPosted(StatusBarNotification item) {
-        if (isRecording(item) && !item.getKey().equals(recordingKey)) {
-            recordingKey = item.getKey();
-            StatusBarGestureService.offer(new NotchEntry(new Snapshot(null, true, item)));
+        if (isRecording(item)) {
+            if (!item.getKey().equals(recordingKey)) {
+                recordingKey = item.getKey();
+                StatusBarGestureService.offer(new NotchEntry(new Snapshot(null, true, item)));
+            }
+        } else if (MainActivity.appBannersEnabled(this)) {
+            forwardAppNotice(item);
         }
+    }
+
+    private void forwardAppNotice(StatusBarNotification item) {
+        Notification notice = item.getNotification();
+        if (getPackageName().equals(item.getPackageName()) || item.isOngoing()
+                || (notice.flags & Notification.FLAG_GROUP_SUMMARY) != 0
+                || notice.visibility == Notification.VISIBILITY_SECRET) {
+            return;
+        }
+        Bundle extras = notice.extras;
+        if (extras == null || extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) {
+            return;
+        }
+        CharSequence title = extras.getCharSequence(Notification.EXTRA_TITLE);
+        CharSequence message = extras.getCharSequence(Notification.EXTRA_TEXT);
+        if (TextUtils.isEmpty(message)) {
+            message = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+        }
+        if (TextUtils.isEmpty(title) && TextUtils.isEmpty(message)) {
+            return;
+        }
+        // Android can repost the same notification while updating badges and grouping.
+        String contents = title + "\n" + message;
+        if (contents.equals(forwardedNotices.put(item.getKey(), contents))) {
+            return;
+        }
+        String app = appLabel(this, item.getPackageName());
+        CharSequence heading = TextUtils.isEmpty(title) || TextUtils.equals(app, title) ? app : app + " · " + title;
+        Drawable icon = notice.getSmallIcon() == null ? null : notice.getSmallIcon().loadDrawable(this);
+        StatusBarGestureService.showAppNotice(new NotchEntry(item.getPackageName(), item.getKey(),
+                icon, heading, message));
+    }
+
+    static PendingIntent notificationContentIntent(String notificationKey) {
+        NowPlaying listener = connected;
+        if (listener != null) {
+            try {
+                StatusBarNotification[] notices = listener.getActiveNotifications(new String[] {notificationKey});
+                if (notices != null && notices.length != 0) {
+                    return notices[0].getNotification().contentIntent;
+                }
+            } catch (SecurityException unavailable) {
+                // Notification access can be revoked while the card is visible.
+            }
+        }
+        return null;
     }
 
     @Override
     public void onNotificationRemoved(StatusBarNotification item) {
+        forwardedNotices.remove(item.getKey());
         if (item.getKey().equals(recordingKey)) {
             recordingKey = null;
         }
@@ -51,6 +106,7 @@ public final class NowPlaying extends NotificationListenerService {
     @Override
     public void onListenerConnected() {
         connected = this;
+        DiagLog.record("Notification listener connected");
         if (sessionManager == null) {
             MediaSessionManager manager = getSystemService(MediaSessionManager.class);
             try {
@@ -68,6 +124,7 @@ public final class NowPlaying extends NotificationListenerService {
     public void onListenerDisconnected() {
         if (connected == this) {
             connected = null;
+            DiagLog.record("Notification listener disconnected");
         }
         if (sessionManager != null) {
             sessionManager.removeOnActiveSessionsChangedListener(activeSessions);
@@ -77,6 +134,7 @@ public final class NowPlaying extends NotificationListenerService {
             watch.session.unregisterCallback(watch);
         }
         trackWatches.clear();
+        forwardedNotices.clear();
     }
 
     @Override
@@ -230,11 +288,23 @@ public final class NowPlaying extends NotificationListenerService {
     }
 
     static Track playingFrom(Context context, String packageName) {
+        MediaController session = playingSessionFrom(context, packageName);
+        return session == null ? null : describe(context, session, true);
+    }
+
+    static boolean isPlayingFrom(Context context, String packageName) {
+        return playingSessionFrom(context, packageName) != null;
+    }
+
+    private static MediaController playingSessionFrom(Context context, String packageName) {
+        if (packageName == null) {
+            return null;
+        }
         List<MediaController> sessions = sessions(context);
         if (sessions != null) {
             for (MediaController session : sessions) {
                 if (packageName.equals(session.getPackageName()) && isPlaying(session.getPlaybackState())) {
-                    return describe(context, session, true);
+                    return session;
                 }
             }
         }
@@ -260,6 +330,12 @@ public final class NowPlaying extends NotificationListenerService {
         } catch (SecurityException noAccess) {
             return null;
         }
+    }
+
+    static boolean isOnlyActiveSession(Context context, MediaController target) {
+        List<MediaController> active = sessions(context);
+        return active != null && active.size() == 1
+                && target.getSessionToken().equals(active.get(0).getSessionToken());
     }
 
     static boolean isPlaying(PlaybackState state) {

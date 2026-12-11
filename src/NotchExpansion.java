@@ -22,17 +22,26 @@ import android.view.ViewGroup;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
 final class NotchExpansion extends FrameLayout {
+    static final long STYLE_TRANSITION_MS = 350L;
+    static final OvershootInterpolator STYLE_TRANSITION_EASING = new OvershootInterpolator(1.35f);
+    private static final float CIRCLE_CONTROL = 0.55228475f;
     private static final long PIN_FEEDBACK_MS = 1500L;
     private static final long CHIP_SLIDE_MS = 220L;
+    private static final int DROP_MORPH_MS = 480;
+    private static final float DROP_RELEASE = 0.73f;
+    private static final float DROP_DIAMETER_FRACTION = 0.90f;
     private static final boolean LOCK_EDGE_LIGHT_ENABLED = false;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path outline = new Path();
+    private final Path musicDrop = new Path();
+    private final Path squeezedContentClip = new Path();
     private final Paint lockLight = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path lockEdge = new Path();
     private final Path lockLightSegment = new Path();
@@ -44,12 +53,14 @@ final class NotchExpansion extends FrameLayout {
     private final float[] lockLightStart = new float[2];
     private final float[] lockLightEnd = new float[2];
     private final PathInterpolator easing = new PathInterpolator(0.24f, 0f, 0.18f, 1f);
+    private final PathInterpolator dropEasing = new PathInterpolator(0.45f, 0f, 0.37f, 1f);
     private final int compactWidth;
     private final int compactHeight;
     private final int expandedWidth;
     private final int maxHeight;
     private final int chipSize;
     private final int chipLane;
+    private float islandAmount;
     private int expandedHeight;
     private int frameExpandedHeight;
     private float frameProgress;
@@ -62,6 +73,7 @@ final class NotchExpansion extends FrameLayout {
     private View chip;
     private ValueAnimator chipMotion;
     private float chipExtension;
+    private float musicDropProgress;
     private int chipSide = 1;
     private ValueAnimator motion;
     private float progress;
@@ -91,6 +103,25 @@ final class NotchExpansion extends FrameLayout {
         lockLight.setStrokeCap(Paint.Cap.ROUND);
         setWillNotDraw(false);
         setEntry(entry);
+    }
+
+    static float styleTransitionScale(float startScale, float progress) {
+        float overshoot = Math.max(0f, progress - 1f);
+        return lerp(startScale, 1f, Math.min(1f, progress)) + 0.65f * overshoot;
+    }
+
+    float islandAmount() { return islandAmount; }
+
+    void setIslandAmount(float amount) {
+        if (islandAmount != amount) {
+            islandAmount = amount;
+            if (isSwapping()) {
+                rebuildOutline();
+                invalidate();
+            } else {
+                updateFrame();
+            }
+        }
     }
 
     void setEntry(NotchEntry entry) {
@@ -132,15 +163,34 @@ final class NotchExpansion extends FrameLayout {
         if (chip != null) {
             removeView(chip);
         }
+        musicDropProgress = 0f;
         createChip(entry, left, tap);
         chip.setVisibility(INVISIBLE);
         chip.setClickable(false);
         animateChipTo(chipSide * chipLane, () -> chip.setClickable(true));
     }
 
+    void prepareIncomingChip(NotchEntry entry, boolean left, Runnable tap) {
+        setChip(entry, left, tap);
+        chip.setTranslationX(chipTargetX());
+        chip.setVisibility(VISIBLE);
+    }
+
+    void setDetachedMusic(NotchEntry entry, Runnable tap) {
+        finishSwap();
+        stopChipMotion();
+        removeView(chip);
+        createChip(entry, false, tap);
+        chipExtension = 0f;
+        musicDropProgress = 1f;
+        updateFrame();
+    }
+
+    boolean isMusicDetached() { return musicDropProgress > 0f; }
+
     private void createChip(NotchEntry entry, boolean left, Runnable tap) {
         chipSide = left ? -1 : 1;
-        chip = entry.chip(getContext());
+        chip = entry.chip(getContext(), left);
         chip.setContentDescription("Show " + entry.label());
         chip.setOnClickListener(view -> tap.run());
         LayoutParams layout = new LayoutParams(chipSize, chipSize, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
@@ -148,8 +198,10 @@ final class NotchExpansion extends FrameLayout {
         addView(chip, layout);
     }
 
-    void swap(NotchEntry entry, NotchEntry previous, boolean left, Runnable tap, Runnable finish) {
+    void swap(NotchEntry entry, NotchEntry previous, boolean left, boolean detachMusic, boolean removeOutgoing,
+            Runnable tap, Runnable finish) {
         float chipStartX = chip.getTranslationX();
+        float dropStart = musicDropProgress;
         float contentStartX = content.getTranslationX();
         stopChipMotion();
         outgoingContent = content;
@@ -157,38 +209,71 @@ final class NotchExpansion extends FrameLayout {
         incomingChip = chip;
         incomingChip.setClickable(false);
         incomingChip.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        if (detachMusic) {
+            incomingChip.setAlpha(0f);
+        }
         createContent(entry);
         createChip(previous, left, tap);
-        float contentEndX = contentOffset();
-        float chipEndX = chipTargetX();
+        float extensionStart = chipExtension;
+        float extensionEnd = detachMusic || removeOutgoing ? 0f
+                : dropStart > 0f ? chipSide * chipLane : extensionStart;
+        float dropEnd = detachMusic ? 1f : 0f;
+        float contentEndX = (extensionEnd - chipSide * Math.abs(extensionEnd)) / 2f;
+        float chipEndX = contentEndX + chipSide * (compactWidth / 2f
+                + Math.abs(extensionEnd) / 2f - 2f * density);
         chip.setAlpha(0f);
+        if (removeOutgoing) {
+            chip.setVisibility(INVISIBLE);
+        }
         content.setAlpha(0f);
 
-        int slideDuration = 340;
-        int collapseDuration = heightProgress > 0f ? 170 : 0;
+        boolean movingDrop = detachMusic || dropStart > 0f;
+        int slideDuration = movingDrop ? DROP_MORPH_MS : 340;
+        float frameStart = frameProgress;
         float heightStart = heightProgress;
+        int collapseDuration = frameStart > 0f || heightStart > 0f ? 170 : 0;
         swapMotion = ValueAnimator.ofFloat(0f, slideDuration + collapseDuration);
         swapMotion.setDuration(slideDuration + collapseDuration);
         swapMotion.setInterpolator(input -> input);
         swapMotion.addUpdateListener(frame -> {
             float elapsed = (float) frame.getAnimatedValue();
-            float amount = easing.getInterpolation(Math.min(1f, elapsed / slideDuration));
-            outgoingContent.setTranslationX(lerp(contentStartX, chipEndX, amount * 0.53f));
+            float fraction = Math.min(1f, elapsed / slideDuration);
+            float amount = (movingDrop ? dropEasing : easing).getInterpolation(fraction);
+            if (movingDrop || removeOutgoing) {
+                chipExtension = lerp(extensionStart, extensionEnd, amount);
+                musicDropProgress = lerp(dropStart, dropEnd, amount);
+                rebuildOutline();
+                invalidate();
+            }
+            if (!removeOutgoing) {
+                outgoingContent.setTranslationX(lerp(contentStartX, chipEndX, amount * 0.53f));
+            }
             outgoingContent.setScaleX(1f - 0.18f * amount);
             outgoingContent.setScaleY(1f - 0.18f * amount);
             outgoingContent.setAlpha(1f - Math.min(1f, amount * 1.65f));
 
-            incomingChip.setTranslationX(lerp(chipStartX, contentEndX, amount));
+            incomingChip.setTranslationX(dropStart > 0f && musicDropProgress > 0f
+                    ? musicDropCenterX() - getWidth() / 2f : lerp(chipStartX, contentEndX, amount));
+            incomingChip.setTranslationY(dropStart > 0f ? musicDropOffsetY() : 0f);
             incomingChip.setScaleX(1f + 0.35f * amount);
             incomingChip.setScaleY(1f + 0.35f * amount);
-            incomingChip.setAlpha(1f - Math.min(1f, amount * 1.55f));
+            if (!detachMusic) {
+                incomingChip.setAlpha(1f - Math.min(1f, amount * 1.55f));
+            }
 
             content.setTranslationX(lerp(contentEndX, chipStartX, 0.34f * (1f - amount)));
             content.setAlpha(Math.max(0f, (amount - 0.24f) / 0.76f));
-            chip.setTranslationX(lerp(contentStartX, chipEndX, 0.58f + 0.42f * amount));
-            chip.setAlpha(Math.max(0f, (amount - 0.22f) / 0.78f));
+            chip.setTranslationX(detachMusic ? musicDropCenterX() - getWidth() / 2f
+                    : lerp(contentStartX, chipEndX, 0.58f + 0.42f * amount));
+            chip.setTranslationY(detachMusic ? musicDropOffsetY() : 0f);
+            if (!removeOutgoing) {
+                float visible = detachMusic ? (musicDropProgress - 0.38f) / 0.35f
+                        : (amount - 0.22f) / 0.78f;
+                chip.setAlpha(Math.max(0f, Math.min(1f, visible)));
+            }
             if (collapseDuration > 0 && elapsed >= slideDuration) {
                 float shrink = easing.getInterpolation((elapsed - slideDuration) / collapseDuration);
+                frameProgress = lerp(frameStart, 0f, shrink);
                 heightProgress = lerp(heightStart, 0f, shrink);
                 rebuildOutline();
                 invalidate();
@@ -197,6 +282,8 @@ final class NotchExpansion extends FrameLayout {
         swapMotion.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animator) {
                 swapMotion = null;
+                frameProgress = heightProgress = 0f;
+                frameExpandedHeight = expandedHeight;
                 clearSwapViews();
                 finish.run();
             }
@@ -230,6 +317,7 @@ final class NotchExpansion extends FrameLayout {
         if (chip == null) {
             return;
         }
+        musicDropProgress = 0f;
         chip.setClickable(false);
         animateChipTo(0f, () -> {
             removeView(chip);
@@ -283,12 +371,12 @@ final class NotchExpansion extends FrameLayout {
 
     boolean containsPrimary(float x, float y) {
         float center = getWidth() / 2f + contentOffset();
-        float top = getTranslationY();
+        float top = getY();
         return Math.abs(x - center) < primaryHalfWidth() && y >= top && y < top + visibleHeight();
     }
 
     boolean containsPanel(float x, float y) {
-        float top = getTranslationY();
+        float top = getY();
         return x >= leftEdge() && x < rightEdge() && y >= top && y < top + visibleHeight();
     }
 
@@ -428,8 +516,18 @@ final class NotchExpansion extends FrameLayout {
     }
 
     private void slideAway(Runnable finish) {
+        slideUp(compactHeight, finish);
+    }
+
+    void slideOutToMusicApp(Runnable finish) {
+        stopMorph();
+        stopChipMotion();
+        slideUp(getHeight() * Math.max(1f, getScaleY()), finish);
+    }
+
+    private void slideUp(float distance, Runnable finish) {
         animate().cancel();
-        animate().translationY(-compactHeight).setDuration(230)
+        animate().translationY(-distance).setDuration(230)
                 .setInterpolator(new AccelerateDecelerateInterpolator())
                 .withEndAction(finish).start();
     }
@@ -458,7 +556,8 @@ final class NotchExpansion extends FrameLayout {
     private void updateFrame() {
         content.setTranslationX(contentOffset());
         if (chip != null) {
-            chip.setTranslationX(chipTargetX());
+            chip.setTranslationX(musicDropProgress > 0f ? musicDropCenterX() - getWidth() / 2f : chipTargetX());
+            chip.setTranslationY(musicDropOffsetY());
         }
         rebuildOutline();
         invalidate();
@@ -494,28 +593,117 @@ final class NotchExpansion extends FrameLayout {
         return getWidth() / 2f + primaryHalfWidth() + Math.max(0f, chipExtension);
     }
 
+    private float musicDropRadius() {
+        return compactHeight * DROP_DIAMETER_FRACTION / 2f;
+    }
+
+    private float musicDropCenterX() {
+        float radius = musicDropRadius();
+        float edge = getWidth() / 2f + primaryHalfWidth() - 5f * density;
+        float releaseX = radius + 4f * density;
+        if (musicDropProgress <= DROP_RELEASE) {
+            float travel = musicDropProgress / DROP_RELEASE;
+            return edge + lerp(-1.10f * radius, releaseX, travel * (2f - travel));
+        }
+        float away = (musicDropProgress - DROP_RELEASE) / (1f - DROP_RELEASE);
+        return edge + releaseX + 10f * density * away;
+    }
+
+    private float musicDropOffsetY() {
+        return -2.5f * density * (float) Math.sin(Math.PI * musicDropProgress);
+    }
+
+    private float bodySqueeze() {
+        if (musicDropProgress <= 0f || musicDropProgress >= DROP_RELEASE) {
+            return 0f;
+        }
+        return (float) Math.sin(Math.PI * musicDropProgress / DROP_RELEASE);
+    }
+
+    private void rebuildMusicDrop(float innerRight) {
+        musicDrop.reset();
+        if (musicDropProgress <= 0f) {
+            return;
+        }
+        float x = musicDropCenterX();
+        float y = compactHeight / 2f + musicDropOffsetY();
+        float radius = musicDropRadius();
+        float stretchPhase = Math.min(1f, musicDropProgress / DROP_RELEASE);
+        float stretch = 0.29f * (1f - 0.48f * stretchPhase) * (float) Math.sin(Math.PI * stretchPhase);
+        float settlePhase = Math.max(0f, (musicDropProgress - DROP_RELEASE) / (1f - DROP_RELEASE));
+        float wobble = 0.19f * (1f - settlePhase) * (float) Math.sin(2 * Math.PI * settlePhase);
+        float rx = radius * (1f + stretch + wobble);
+        float ry = radius * (1f - stretch * 0.68f - wobble);
+        ry = Math.min(ry, Math.min(y, compactHeight - y));
+        float pinch = 1f - stretchPhase;
+        float joinDegrees = 64f * (float) Math.sqrt(pinch);
+        double joinAngle = Math.toRadians(joinDegrees);
+        float joinX = x - rx * (float) Math.cos(joinAngle);
+        float joinY = ry * (float) Math.sin(joinAngle);
+        float root = innerRight - density;
+        if (pinch <= 0f || joinX <= innerRight) {
+            musicDrop.addOval(x - rx, y - ry, x + rx, y + ry, Path.Direction.CW);
+            return;
+        }
+
+        // Continue into the ellipse along its tangent so the neck reads as part of one shape.
+        float tangentX = rx * (float) Math.sin(joinAngle) * 0.5f;
+        float tangentY = ry * (float) Math.cos(joinAngle) * 0.5f * pinch;
+        float shoulder = Math.max(joinY + 4f * density * pinch, 16f * density * pinch);
+        float span = joinX - root;
+        musicDrop.moveTo(root, y - shoulder);
+        musicDrop.cubicTo(root + span * 0.28f, y - shoulder, joinX - tangentX, y - joinY + tangentY,
+                joinX, y - joinY);
+        musicDrop.arcTo(x - rx, y - ry, x + rx, y + ry, 180f + joinDegrees, 360f - 2f * joinDegrees, false);
+        musicDrop.cubicTo(joinX - tangentX, y + joinY - tangentY, root + span * 0.28f, y + shoulder,
+                root, y + shoulder);
+        musicDrop.close();
+    }
+
     private void rebuildOutline() {
         float pinExtension = chipLane * pinFeedbackReveal * pinFeedbackSide();
         float left = leftEdge() + Math.min(0f, pinExtension);
-        float right = rightEdge() + Math.max(0f, pinExtension);
+        float squeeze = bodySqueeze();
+        float right = rightEdge() + Math.max(0f, pinExtension) - 16f * density * squeeze;
         float bottom = visibleHeight();
-        float innerLeft = left + 5f * density;
-        float innerRight = right - 5f * density;
-        float corner = lerp(18f, 23f, heightProgress) * density;
-        float lip = 9f * density;
+        float rightBottom = bottom - 13f * density * squeeze * (1f - islandAmount);
+        float bottomCenter = bottom - 5f * density * squeeze * (1f - islandAmount);
+        float innerLeft = left + 5f * density * (1f - islandAmount);
+        float innerRight = right - 5f * density * (1f - islandAmount);
+        float notchCorner = lerp(18f, 23f, heightProgress) * density;
+        float radius = Math.min(bottom / 2f, lerp(compactHeight / 2f, 30f * density, heightProgress));
+        float corner = lerp(notchCorner, radius, islandAmount);
+        float bottomControl = corner * lerp(2f / 3f, CIRCLE_CONTROL, islandAmount);
+        float topInset = radius * islandAmount;
+        float lip = lerp(9f * density, radius, islandAmount);
+        float upperControlY = lerp(4f * density, radius * (1f - CIRCLE_CONTROL), islandAmount);
+        float upperControlX = lerp(density, -radius * (1f - CIRCLE_CONTROL), islandAmount);
+        // Keep the attached style's first row solid while its shoulder rounds into the pill.
+        float top = islandAmount - 1f;
         outline.reset();
-        // Put the anti-aliased top edge outside the surface so its first visible row is solid.
-        outline.moveTo(left, -1f);
-        outline.lineTo(right, -1f);
-        outline.lineTo(right, 0f);
-        outline.cubicTo(innerRight + density, 0f, innerRight, 4f * density, innerRight, lip);
-        outline.lineTo(innerRight, bottom - corner);
-        outline.quadTo(innerRight, bottom, innerRight - corner, bottom);
-        outline.lineTo(innerLeft + corner, bottom);
-        outline.quadTo(innerLeft, bottom, innerLeft, bottom - corner);
+        outline.moveTo(left + topInset, top);
+        outline.lineTo(right - topInset, top);
+        outline.lineTo(right - topInset, 0f);
+        outline.cubicTo(innerRight + upperControlX, 0f, innerRight, upperControlY, innerRight, lip);
+        outline.lineTo(innerRight, rightBottom - corner);
+        outline.cubicTo(innerRight, rightBottom - corner + bottomControl,
+                innerRight - corner + bottomControl, rightBottom, innerRight - corner, rightBottom);
+        if (squeeze > 0f && islandAmount < 1f) {
+            float middle = (innerLeft + innerRight) / 2f;
+            outline.cubicTo(middle + corner, rightBottom, middle, bottomCenter, innerLeft + corner, bottom);
+        } else {
+            outline.lineTo(innerLeft + corner, bottom);
+        }
+        outline.cubicTo(innerLeft + corner - bottomControl, bottom,
+                innerLeft, bottom - corner + bottomControl, innerLeft, bottom - corner);
         outline.lineTo(innerLeft, lip);
-        outline.cubicTo(innerLeft, 4f * density, innerLeft - density, 0f, left, 0f);
+        outline.cubicTo(innerLeft, upperControlY, innerLeft - upperControlX, 0f, left + topInset, 0f);
         outline.close();
+        rebuildMusicDrop(innerRight);
+        if (islandAmount > 0f || squeeze > 0f) {
+            squeezedContentClip.set(outline);
+            squeezedContentClip.addPath(musicDrop);
+        }
 
         if (LOCK_EDGE_LIGHT_ENABLED) {
             lockEdge.reset();
@@ -529,6 +717,7 @@ final class NotchExpansion extends FrameLayout {
 
     @Override protected void onDraw(Canvas canvas) {
         canvas.drawPath(outline, paint);
+        canvas.drawPath(musicDrop, paint);
         if (lockLightMotion != null) {
             drawLockEdge(canvas);
         }
@@ -602,7 +791,12 @@ final class NotchExpansion extends FrameLayout {
 
     @Override protected void dispatchDraw(Canvas canvas) {
         int save = canvas.save();
-        canvas.clipRect(leftEdge(), 0, rightEdge(), visibleHeight());
+        float right = musicDropProgress > 0f
+                ? Math.max(rightEdge(), musicDropCenterX() + musicDropRadius()) : rightEdge();
+        canvas.clipRect(leftEdge(), 0, right, visibleHeight());
+        if (islandAmount > 0f || bodySqueeze() > 0f) {
+            canvas.clipPath(squeezedContentClip);
+        }
         super.dispatchDraw(canvas);
         canvas.restoreToCount(save);
     }

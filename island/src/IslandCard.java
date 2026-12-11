@@ -25,7 +25,6 @@ import android.view.animation.DecelerateInterpolator;
 final class IslandCard extends View {
     static final int HEIGHT_DP = 58;
     static final int WIDTH_DP = 300;
-    static final int TOP_DP = 20;
     private static final int TOTAL_MS = 3700;
     private static final int OPEN_MS = 240;
     private static final int CLOSE_MS = 3450;
@@ -276,7 +275,7 @@ final class IslandCard extends View {
             drawMessage(canvas, fullHalfWidth - NOTCH_SHOULDER_DP);
         } else {
             float halfWidth = fullHalfWidth * spread;
-            float radius = Math.min(18f, halfWidth);
+            float radius = Math.min(HEIGHT_DP / 2f, halfWidth);
             card.set(-halfWidth, 0, halfWidth, HEIGHT_DP);
             canvas.drawRoundRect(card, radius, radius, paint);
             if (spread >= 0.94f) {

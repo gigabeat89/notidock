@@ -9,6 +9,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.PlaybackState;
@@ -18,6 +19,7 @@ import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageButton;
@@ -220,20 +222,35 @@ final class MediaPanel {
             addView(controls, new LinearLayout.LayoutParams(-1, 0, 1f));
             ImageButton shuffle = button(controls, R.drawable.ic_media_shuffle, "Shuffle", false);
             previous = button(controls, R.drawable.ic_media_previous, "Previous track", false);
-            previous.setOnClickListener(view -> session.getTransportControls().skipToPrevious());
+            previous.setOnClickListener(view -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+                    session.getTransportControls()::skipToPrevious));
             toggle = button(controls, R.drawable.ic_media_play, "Play", true);
             toggle.setOnClickListener(view -> {
+                MediaController.TransportControls transport = session.getTransportControls();
                 if (NowPlaying.isPlaying(session.getPlaybackState())) {
-                    session.getTransportControls().pause();
+                    sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE, transport::pause);
                 } else {
-                    session.getTransportControls().play();
+                    sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY, transport::play);
                 }
             });
             next = button(controls, R.drawable.ic_media_next, "Next track", false);
-            next.setOnClickListener(view -> session.getTransportControls().skipToNext());
+            next.setOnClickListener(view -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT,
+                    session.getTransportControls()::skipToNext));
             ImageButton repeat = button(controls, R.drawable.ic_media_repeat, "Repeat", false);
             playbackOrder = new PlaybackOrder(session, repeat, shuffle, main, MINT, MUTED);
             setTrack(track);
+        }
+
+        private void sendMediaKey(int keyCode, Runnable fallback) {
+            // Huawei's media-key dispatcher can reach players that ignore direct transport calls.
+            // Only use it when the displayed player is the sole active session.
+            if (!NowPlaying.isOnlyActiveSession(getContext(), session)) {
+                fallback.run();
+                return;
+            }
+            AudioManager audio = getContext().getSystemService(AudioManager.class);
+            audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+            audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
         }
 
         MediaController session() {
