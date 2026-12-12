@@ -49,11 +49,13 @@ import local.droplet.island.IslandNotification;
 
 public final class StatusBarGestureService extends AccessibilityService {
     private static final int HANDLE_HEIGHT_DP = 28;
+    private static final String PIN_FEEDBACK_CARD = "pin-feedback";
     private static final float HANDLE_WIDTH_FRACTION = 0.8f;
     private static final int NOTCH_WIDTH_DP = 255;
     private static final int NOTCH_HEIGHT_DP = 49;
     private static final int NOTCH_CONTROLS_WIDTH_DP = 340;
-    private static final long NOTCH_IDLE_MS = 5000L;
+    static final long NOTCH_IDLE_MS = 5000L;
+    static final long MUSIC_SAMPLE_RETURN_MS = 1000L;
     private static final long HANDOFF_IDLE_MS = 3550L;
     private static final long PINNED_PLAYBACK_CHECK_MS = 650L;
     private static final String HUAWEI_AUDIO_ACCESSORY = "com.huawei.audioaccessorymanager";
@@ -168,6 +170,32 @@ public final class StatusBarGestureService extends AccessibilityService {
         StatusBarGestureService service = connected;
         return service != null && service.surface != null
                 && (service.showingSystemPopup() || service.offerEntry(entry) || service.showPanel(null, entry));
+    }
+
+    static boolean showMusicSample(NotchEntry entry) {
+        StatusBarGestureService service = connected;
+        if (service == null || service.surface == null || service.showingSystemPopup()) return false;
+        if (service.open && !service.closing && entry.key.equals(service.primaryEntry.key)) return true;
+        return service.showPanel(null, entry);
+    }
+
+    static boolean popupBlocksMusicSample() {
+        return connected != null && connected.showingSystemPopup();
+    }
+
+    static boolean systemBannerVisible() {
+        return connected != null && connected.topSystemPopup;
+    }
+
+    static boolean returnMusicSample(NotchEntry entry) {
+        if (!showMusicSample(entry)) return false;
+        connected.scheduleMusicSampleDismissal();
+        return true;
+    }
+
+    private void scheduleMusicSampleDismissal() {
+        main.removeCallbacks(idleDismiss);
+        main.postDelayed(idleDismiss, MUSIC_SAMPLE_RETURN_MS);
     }
 
     static boolean showPencil(int batteryLevel) {
@@ -724,8 +752,8 @@ public final class StatusBarGestureService extends AccessibilityService {
         if (isForegroundTrack(entry)) {
             return true;
         }
-        if (!expanded && !entry.canExpand()
-                && (primaryEntry.canExpand() || (secondaryEntry != null && secondaryEntry.canExpand()))) {
+        if (!expanded && !entry.isMusicCard()
+                && (primaryEntry.isMusicCard() || (secondaryEntry != null && secondaryEntry.isMusicCard()))) {
             prioritizeNotice(entry);
             return true;
         }
@@ -766,8 +794,8 @@ public final class StatusBarGestureService extends AccessibilityService {
     }
 
     private void swapEntries() {
-        boolean returningToMusic = primaryEntry != null && !primaryEntry.canExpand()
-                && secondaryEntry != null && secondaryEntry.canExpand();
+        boolean returningToMusic = primaryEntry != null && !primaryEntry.isMusicCard()
+                && secondaryEntry != null && secondaryEntry.isMusicCard();
         swapEntries(returningToMusic);
     }
 
@@ -795,6 +823,9 @@ public final class StatusBarGestureService extends AccessibilityService {
             if (removeOutgoing && secondaryEntry == outgoing) {
                 secondaryEntry = null;
                 mediaNotch.clearChip();
+                if (NotchEntry.SAMPLE_MUSIC.equals(primaryEntry.key)) {
+                    scheduleMusicSampleDismissal();
+                }
             }
         });
         surface.setContentDescription(primaryEntry.label());
@@ -804,7 +835,7 @@ public final class StatusBarGestureService extends AccessibilityService {
     }
 
     private void prioritizeNotice(NotchEntry entry) {
-        if (primaryEntry.canExpand()) {
+        if (primaryEntry.isMusicCard()) {
             mediaNotch.prepareIncomingChip(entry, false, this::swapEntries);
             secondaryEntry = entry;
             swapEntries(false, false, true);
@@ -907,7 +938,6 @@ public final class StatusBarGestureService extends AccessibilityService {
         }
         MainActivity.setPlaybackPinned(this, !notchLocked);
         mediaNotch.animatePress();
-        mediaNotch.showPinFeedback(notchLocked);
         return true;
     }
 
@@ -930,7 +960,36 @@ public final class StatusBarGestureService extends AccessibilityService {
         }
         restartIdleTimeout();
         schedulePinnedPlaybackCheck();
+        showPlaybackPinFeedback(pinned);
         log(notchLocked ? "Notch locked" : "Notch unlocked");
+    }
+
+    private void showPlaybackPinFeedback(boolean pinned) {
+        if (surface == null || showingSystemPopup()) return;
+        boolean openedForFeedback = !open || closing;
+        if (openedForFeedback) {
+            NowPlaying.Track track = NowPlaying.playingTrackOutside(this, foregroundApp);
+            if (track != null) {
+                showPanel(track);
+            } else {
+                showPanel(null, pinFeedbackCard(pinned));
+            }
+        } else if (PIN_FEEDBACK_CARD.equals(primaryEntry.key)) {
+            primaryEntry = pinFeedbackCard(pinned);
+            displayPrimary();
+        }
+        if (mediaNotch == null) return;
+        mediaNotch.showPinFeedback(pinned);
+        if ((openedForFeedback || PIN_FEEDBACK_CARD.equals(primaryEntry.key)) && !isPlayingLocked()) {
+            main.removeCallbacks(idleDismiss);
+            main.postDelayed(idleDismiss, NotchExpansion.PIN_FEEDBACK_MS);
+        }
+    }
+
+    private NotchEntry pinFeedbackCard(boolean pinned) {
+        Context context = Appearance.localize(this);
+        return new NotchEntry(PIN_FEEDBACK_CARD, null, context.getText(R.string.pin_title),
+                context.getText(pinned ? R.string.pin_feedback_on : R.string.pin_feedback_off), null);
     }
 
     private boolean isPlayingLocked() {
@@ -1001,8 +1060,8 @@ public final class StatusBarGestureService extends AccessibilityService {
                 .equals(entry.media.track.session.getSessionToken())) {
             return;
         }
-        NotchEntry temporary = !primaryEntry.canExpand() ? primaryEntry
-                : secondaryEntry != null && !secondaryEntry.canExpand() ? secondaryEntry : null;
+        NotchEntry temporary = !primaryEntry.isMusicCard() ? primaryEntry
+                : secondaryEntry != null && !secondaryEntry.isMusicCard() ? secondaryEntry : null;
         primaryEntry = entry;
         secondaryEntry = temporary;
         displayPrimary();

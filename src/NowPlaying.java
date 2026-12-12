@@ -51,7 +51,10 @@ public final class NowPlaying extends NotificationListenerService {
 
     private void forwardAppNotice(StatusBarNotification item) {
         Notification notice = item.getNotification();
-        if (getPackageName().equals(item.getPackageName()) || item.isOngoing()
+        boolean fromNotiDock = getPackageName().equals(item.getPackageName());
+        boolean testNotification = fromNotiDock && item.getId() == MainActivity.TEST_NOTIFICATION_ID
+                && MainActivity.TEST_NOTIFICATION_CHANNEL.equals(notice.getChannelId());
+        if ((fromNotiDock && !testNotification) || item.isOngoing()
                 || (notice.flags & Notification.FLAG_GROUP_SUMMARY) != 0
                 || notice.visibility == Notification.VISIBILITY_SECRET) {
             return;
@@ -70,7 +73,7 @@ public final class NowPlaying extends NotificationListenerService {
         }
         // Android can repost the same notification while updating badges and grouping.
         String contents = title + "\n" + message;
-        if (contents.equals(forwardedNotices.put(item.getKey(), contents))) {
+        if (!testNotification && contents.equals(forwardedNotices.put(item.getKey(), contents))) {
             return;
         }
         String app = appLabel(this, item.getPackageName());

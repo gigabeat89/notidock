@@ -32,9 +32,9 @@ final class NotchExpansion extends FrameLayout {
     static final long STYLE_TRANSITION_MS = 350L;
     static final OvershootInterpolator STYLE_TRANSITION_EASING = new OvershootInterpolator(1.35f);
     private static final float CIRCLE_CONTROL = 0.55228475f;
-    private static final long PIN_FEEDBACK_MS = 1500L;
+    static final long PIN_FEEDBACK_MS = 1500L;
     private static final long CHIP_SLIDE_MS = 220L;
-    private static final int DROP_MORPH_MS = 480;
+    static final int DROP_MORPH_MS = 480;
     private static final float DROP_RELEASE = 0.73f;
     private static final float DROP_DIAMETER_FRACTION = 0.90f;
     private static final boolean LOCK_EDGE_LIGHT_ENABLED = false;

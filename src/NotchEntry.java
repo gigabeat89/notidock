@@ -19,6 +19,7 @@ import android.widget.TextView;
 
 final class NotchEntry {
     static final String PENCIL = "m-pencil";
+    static final String SAMPLE_MUSIC = "sample-music";
     static final String APP_NOTICE = "notification:";
     private static final int CHARGING_GREEN = 0xff6deba3;
 
@@ -76,6 +77,10 @@ final class NotchEntry {
         return media != null && media.track != null;
     }
 
+    boolean isMusicCard() {
+        return canExpand() || SAMPLE_MUSIC.equals(key);
+    }
+
     boolean isPlaying() {
         return canExpand() && NowPlaying.isPlaying(media.track.session.getPlaybackState());
     }
@@ -111,7 +116,7 @@ final class NotchEntry {
         } else {
             icon.setImageDrawable(cardArtwork(context));
         }
-        if (appNotice) {
+        if (appNotice || SAMPLE_MUSIC.equals(key)) {
             styleNotificationIcon(icon);
         } else {
             icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -136,6 +141,10 @@ final class NotchEntry {
                 detail.setCompoundDrawablePadding(dp(context, 4));
             }
             labels.addView(detail);
+        }
+        if (SAMPLE_MUSIC.equals(key)) {
+            int size = dp(context, 36);
+            row.addView(new MusicChip(context, null), new LinearLayout.LayoutParams(size, size));
         }
         stack.addView(row, new LinearLayout.LayoutParams(-1, dp(context, height())));
     }
@@ -199,6 +208,9 @@ final class NotchEntry {
     View chip(Context context, boolean left) {
         if (pencil) {
             return new PencilTile(context, battery);
+        }
+        if (SAMPLE_MUSIC.equals(key)) {
+            return new MusicChip(context, null);
         }
         if (!left && canExpand()) {
             return new MusicChip(context, media.track.session);
@@ -265,19 +277,23 @@ final class NotchEntry {
 
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
-            session.registerCallback(callback);
-            updateWaveform(NowPlaying.isPlaying(session.getPlaybackState()));
+            if (session != null) session.registerCallback(callback);
+            updateWaveform(isPlaying());
         }
 
         @Override public void onVisibilityAggregated(boolean visible) {
             super.onVisibilityAggregated(visible);
-            updateWaveform(visible && NowPlaying.isPlaying(session.getPlaybackState()));
+            updateWaveform(visible && isPlaying());
         }
 
         @Override protected void onDetachedFromWindow() {
-            session.unregisterCallback(callback);
+            if (session != null) session.unregisterCallback(callback);
             waveform.stop();
             super.onDetachedFromWindow();
+        }
+
+        private boolean isPlaying() {
+            return session == null || NowPlaying.isPlaying(session.getPlaybackState());
         }
 
         private void updateWaveform(boolean playing) {

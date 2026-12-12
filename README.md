@@ -78,6 +78,10 @@ val shown = IslandNotification.showOverlay(
 
 บน MRDI-W09 ป๊อปอัปชาร์จของ Huawei เป็นหน้าต่างจากบริการระบบ ซึ่งสามารถซ่อนได้เมื่อปิดแพ็กเกจ M-Pencil Floating Menu การติดตาม M-Pencil อยู่ในแอปตัวอย่าง ส่วน AAR ใช้แสดงการ์ดจากข้อมูลที่แอปส่งมา
 
+## อัปเดตผ่าน GitHub Releases
+
+ปุ่ม **Check for updates** ดาวน์โหลด APK จาก Release สาธารณะและเริ่มติดตั้งให้เองเมื่อพบรุ่นใหม่ สำหรับแต่ละ Release ให้แนบ `Droplet-PoC.apk` หรือ `NotiDock.apk` โดยใช้แพ็กเกจและคีย์เซ็นเดิม เพิ่ม `versionCode` และตั้ง `versionName` ให้ตรงกับแท็ก Release เช่น `v0.2.0` สำหรับ `0.2.0`
+
 ## Build จากซอร์ส
 
 ใช้ JDK 17 หรือ 21, Android SDK Platform 34 และ Build Tools 36.0.0 ตั้งค่า `JAVA_HOME` กับ `ANDROID_HOME` แล้วเรียก `./build.sh` เพื่อสร้าง `build/IslandNotification.aar` และ `build/Droplet-PoC.apk` ใช้ `./build.sh --library-only` เพื่อสร้างเฉพาะ AAR

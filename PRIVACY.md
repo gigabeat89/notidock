@@ -6,7 +6,7 @@
 - **Accessibility** — ใช้รับท่าปัดจากขอบจอด้านบนและตรวจแอปหรือหน้าต่างระบบที่กำลังแสดงอยู่ เพื่อซ่อน Dock ได้ตามจังหวะ คุณยกเลิกสิทธิ์นี้และสิทธิ์เข้าถึงการแจ้งเตือนได้ในการตั้งค่าระบบ
 - **สถานะอุปกรณ์** — บนอุปกรณ์ที่รองรับ NotiDock ใช้สถานะการชาร์จและแบตเตอรี่ของ M-Pencil รวมถึงสถานะ Wi-Fi Direct ของ AutoWiFi+ เพื่อแสดงการ์ด ข้อมูลเหล่านี้อยู่บนอุปกรณ์ของคุณ
 - **รายงานวิเคราะห์** — มีข้อมูลอุปกรณ์ สถานะสิทธิ์ การตั้งค่า Dock และเหตุการณ์ล่าสุดของ NotiDock เหตุการณ์เก็บในหน่วยความจำจนกว่าโปรเซสของ NotiDock จะหยุด คุณตรวจรายงานได้ก่อนคัดลอก แชร์ หรือส่งอีเมล
-- **ตรวจสอบอัปเดต** — เมื่อกด Check for updates แอปจะติดต่อ GitHub เพื่อดูรุ่นล่าสุด โดยระบุรุ่นของ NotiDock ที่คุณใช้ ระหว่างตรวจสอบ ข้อมูลแจ้งเตือน ข้อมูลสื่อ และรายงานวิเคราะห์ยังอยู่บนอุปกรณ์ของคุณ
+- **ตรวจสอบอัปเดต** — เมื่อกด Check for updates แอปจะติดต่อ GitHub เพื่อดูรุ่นล่าสุด โดยระบุรุ่นของ NotiDock ที่คุณใช้ หากมีอัปเดต NotiDock จะดาวน์โหลด APK จาก GitHub ข้อมูลแจ้งเตือน ข้อมูลสื่อ และรายงานวิเคราะห์ยังอยู่บนอุปกรณ์ของคุณ
 
 ## ผลของการตั้งค่าขั้นสูง
 
@@ -21,7 +21,7 @@
 - **Accessibility** — NotiDock uses Accessibility to handle top-edge gestures and identify the active app and system windows so the Dock can hide when needed. You can revoke Accessibility and Notification access in Android settings.
 - **Device status** — On supported devices, NotiDock reads M-Pencil charging and battery status and AutoWiFi+ Wi-Fi Direct status to display cards. This information stays on your device.
 - **Diagnostics** — The report contains device and permission status, Dock settings, and recent NotiDock events. Recent events are kept in memory until NotiDock’s process stops. You can review the report before copying, sharing, or emailing it.
-- **Update checks** — Check for updates contacts GitHub to look up the latest release and includes your NotiDock version in the request. Your notifications, media details, and diagnostics stay on your device during this check.
+- **Update checks** — Check for updates contacts GitHub to look up the latest release and includes your NotiDock version in the request. When an update is available, NotiDock downloads the APK from GitHub. Your notifications, media details, and diagnostics stay on your device.
 
 ## Advanced settings
 

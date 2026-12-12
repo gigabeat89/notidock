@@ -1,15 +1,21 @@
 package local.droplet.poc;
 
+import android.Manifest;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -25,8 +31,10 @@ import android.graphics.Rect;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -34,11 +42,16 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.Spannable;
+import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.LinearInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -51,6 +64,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
 import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -75,6 +89,13 @@ public final class MainActivity extends Activity {
     private static final String SUPPORT_EMAIL = "gigabeat.is@gmail.com";
 
     private static final int SHIZUKU_PERMISSION = 101;
+    private static final int POST_TEST_NOTIFICATION_PERMISSION = 102;
+    private static final int UPDATE_INSTALL_PERMISSION = 103;
+    private static final long SAMPLE_MUSIC_LEAD_MS = 1100L;
+    private static final long SYSTEM_BANNER_WAIT_MS = 1200L;
+    private static final long SYSTEM_BANNER_TIMEOUT_MS = 7500L;
+    static final int TEST_NOTIFICATION_ID = 2;
+    static final String TEST_NOTIFICATION_CHANNEL = "notidock_test";
 
     private static final String SHIZUKU_START_COMMAND =
             "p=$(pm path moe.shizuku.privileged.api | head -n 1); p=${p#package:}; "
@@ -94,7 +115,11 @@ public final class MainActivity extends Activity {
     private boolean changingHuaweiMenu;
     private boolean changingHeadsUp;
     private FrameLayout previewStage, sampleCard;
-    private ValueAnimator previewMotion, gapMotion;
+    private ValueAnimator previewMotion, gapMotion, testMotion;
+    private ClipDrawable testProgress;
+    private Button testButton;
+    private float testProgressAmount;
+    private boolean testingNotification;
     private float previewIslandAmount;
     private float previewStyleScale;
     private int previewSize;
@@ -115,6 +140,8 @@ public final class MainActivity extends Activity {
     private boolean checkingUpdates;
     private int updateMessage;
     private UpdateChecker.Release availableUpdate;
+    private File stagedUpdate;
+    private final Runnable installResultListener = this::handleUpdateInstallResult;
 
     @Override protected void attachBaseContext(Context base) {
         super.attachBaseContext(Appearance.localize(base));
@@ -134,6 +161,11 @@ public final class MainActivity extends Activity {
             installedVersion = null;
         }
         settingsOpen = savedState != null && savedState.getBoolean("settings_open");
+        if (savedState != null && savedState.getString("staged_update") != null) {
+            stagedUpdate = new File(getCacheDir(), savedState.getString("staged_update"));
+            checkingUpdates = true;
+            updateMessage = R.string.update_allow_install;
+        }
         buildDashboard();
         if (savedState != null) restoreScroll(savedState.getInt("settings_scroll"));
         Shizuku.addBinderReceivedListener(shizukuConnected);
@@ -152,6 +184,7 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putBoolean("settings_open", settingsOpen);
         state.putInt("settings_scroll", settingsScroll.getScrollY());
+        if (stagedUpdate != null) state.putString("staged_update", stagedUpdate.getName());
     }
 
     @Override public void onBackPressed() {
@@ -174,6 +207,8 @@ public final class MainActivity extends Activity {
         previewMotion = null;
         cancelGapMotion();
         sampleCard = null;
+        testButton = null;
+        testProgress = null;
         appSwitch = null;
         trackSwitch = null;
         pinSwitch = null;
@@ -331,14 +366,17 @@ public final class MainActivity extends Activity {
         stageLayout.topMargin = dp(14);
         card.addView(previewStage, stageLayout);
 
-        Button test = button(getString(R.string.send_test_notification), colors.accent, 0, colors.onAccent, 13);
-        test.setOnClickListener(view -> showNotificationPreview());
-        add(card, test, 15);
-
-        TextView pinTitle = label(getString(R.string.pin_title), 14, colors.text, true);
-        pinTitle.setAccessibilityHeading(true);
-        add(card, pinTitle, 16);
-        add(card, label(getString(R.string.pin_instructions), 13, colors.muted, false), 4);
+        testButton = button(getString(R.string.send_test_notification), colors.accent, 0, colors.onAccent, 13);
+        testProgress = new ClipDrawable(shape((colors.onAccent & 0x00ffffff) | 0x44000000, 0, 0),
+                Gravity.LEFT, ClipDrawable.HORIZONTAL);
+        LayerDrawable fill = new LayerDrawable(new Drawable[]{shape(colors.accent, 0, 13), testProgress});
+        testButton.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000),
+                fill, shape(Color.WHITE, 0, 13)));
+        testButton.setClipToOutline(true);
+        updateTestProgress(testProgressAmount);
+        setTestingNotification(testingNotification);
+        testButton.setOnClickListener(view -> sendTestNotification());
+        add(card, testButton, 15);
         return card;
     }
 
@@ -390,7 +428,13 @@ public final class MainActivity extends Activity {
     private LinearLayout buildNotifications() {
         LinearLayout group = card();
         group.addView(sectionTitle(R.string.playback));
-        pinSwitch = addSwitch(group, R.string.pin_title, R.string.pin_playback_detail);
+        SpannableStringBuilder pinDetail = new SpannableStringBuilder(getString(R.string.pin_playback_detail))
+                .append('\n');
+        int instructionsStart = pinDetail.length();
+        pinDetail.append(getText(R.string.pin_instructions));
+        pinDetail.setSpan(new StyleSpan(Typeface.BOLD), instructionsStart, pinDetail.length(),
+                Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        pinSwitch = addSwitch(group, R.string.pin_title, pinDetail);
         pinSwitch.setOnCheckedChangeListener((view, enabled) -> {
             if (!updatingControls) setPlaybackPinned(this, enabled);
         });
@@ -418,6 +462,11 @@ public final class MainActivity extends Activity {
     private LinearLayout buildAdvancedNotifications() {
         LinearLayout group = card();
         group.addView(sectionTitle(R.string.notifications));
+        Button sample = button(getString(R.string.advanced_notification_sample),
+                colors.accentWash, 0, colors.accent, 13);
+        sample.setOnClickListener(view -> showNotificationPreview());
+        add(group, sample, 8);
+
         appSwitch = addSwitch(group, R.string.app_alerts, R.string.app_alerts_detail);
         appSwitch.setOnCheckedChangeListener((view, enabled) -> {
             if (!updatingControls) changeAppNotifications(enabled);
@@ -542,7 +591,7 @@ public final class MainActivity extends Activity {
                 if (latest == null) {
                     runOnUiThread(() -> finishUpdateCheck(R.string.update_release_unavailable, null));
                 } else if (UpdateChecker.isNewer(latest.version, installedVersion)) {
-                    runOnUiThread(() -> finishUpdateCheck(R.string.update_available_title, latest));
+                    runOnUiThread(() -> downloadUpdate(latest));
                 } else {
                     runOnUiThread(() -> finishUpdateCheck(R.string.update_up_to_date, null));
                 }
@@ -558,12 +607,109 @@ public final class MainActivity extends Activity {
         updateMessage = message;
         availableUpdate = release;
         refreshUpdateCard();
-        if (settingsOpen && release != null) showUpdateDetails();
+    }
+
+    private void downloadUpdate(UpdateChecker.Release release) {
+        if (isDestroyed() || isFinishing()) return;
+        availableUpdate = release;
+        if (release.apkUrl == null) {
+            finishUpdateCheck(R.string.update_no_apk, release);
+            return;
+        }
+        updateMessage = R.string.update_downloading;
+        refreshUpdateCard();
+        updateWorker.execute(() -> {
+            File apk = null;
+            try {
+                apk = UpdateChecker.downloadApk(getCacheDir(), release, installedVersion);
+                if (!UpdateInstaller.isValidUpdate(this, apk, release.version)) {
+                    apk.delete();
+                    runOnUiThread(() -> finishUpdateCheck(R.string.update_invalid_apk, release));
+                    return;
+                }
+                File downloaded = apk;
+                runOnUiThread(() -> requestUpdateInstall(downloaded));
+            } catch (IOException | PackageManager.NameNotFoundException | RuntimeException failure) {
+                if (apk != null) apk.delete();
+                runOnUiThread(() -> finishUpdateCheck(R.string.update_download_failed, release));
+            }
+        });
+    }
+
+    private void requestUpdateInstall(File apk) {
+        if (isDestroyed() || isFinishing()) {
+            apk.delete();
+            return;
+        }
+        if (getPackageManager().canRequestPackageInstalls()) {
+            installUpdate(apk);
+            return;
+        }
+        stagedUpdate = apk;
+        updateMessage = R.string.update_allow_install;
+        refreshUpdateCard();
+        try {
+            startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName())), UPDATE_INSTALL_PERMISSION);
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            stagedUpdate = null;
+            apk.delete();
+            finishUpdateCheck(R.string.update_allow_install, availableUpdate);
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != UPDATE_INSTALL_PERMISSION || stagedUpdate == null) return;
+        File apk = stagedUpdate;
+        stagedUpdate = null;
+        if (getPackageManager().canRequestPackageInstalls()) {
+            installUpdate(apk);
+        } else {
+            apk.delete();
+            finishUpdateCheck(R.string.update_allow_install, availableUpdate);
+        }
+    }
+
+    private void installUpdate(File apk) {
+        updateMessage = R.string.update_installing;
+        refreshUpdateCard();
+        updateWorker.execute(() -> {
+            try {
+                UpdateInstaller.install(this, apk);
+            } catch (IOException | RuntimeException failure) {
+                runOnUiThread(() -> finishUpdateCheck(R.string.update_install_failed, availableUpdate));
+            } finally {
+                apk.delete();
+            }
+        });
+    }
+
+    private void handleUpdateInstallResult() {
+        Intent result = UpdateInstaller.takeResult();
+        if (result == null) return;
+        int status = result.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent confirmation = result.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (confirmation != null) {
+                try {
+                    startActivity(confirmation);
+                    return;
+                } catch (ActivityNotFoundException | SecurityException unavailable) {
+                    // Install confirmation is unavailable on this device.
+                }
+            }
+        }
+        int message = status == PackageInstaller.STATUS_SUCCESS ? R.string.update_installed
+                : status == PackageInstaller.STATUS_FAILURE_ABORTED ? R.string.update_cancelled
+                : R.string.update_install_failed;
+        finishUpdateCheck(message, availableUpdate);
     }
 
     private void refreshUpdateCard() {
         if (updateButton == null) return;
-        updateButton.setText(checkingUpdates ? R.string.checking_updates : R.string.check_updates);
+        updateButton.setText(checkingUpdates && updateMessage == 0
+                ? R.string.checking_updates : R.string.check_updates);
         updateButton.setEnabled(!checkingUpdates && installedVersion != null);
         updateStatus.setVisibility(updateMessage == 0 ? View.GONE : View.VISIBLE);
         if (updateMessage != 0) {
@@ -611,14 +757,18 @@ public final class MainActivity extends Activity {
     }
 
     private Switch addSwitch(LinearLayout group, int title, int detail) {
+        return addSwitch(group, title, getString(detail));
+    }
+
+    private Switch addSwitch(LinearLayout group, int title, CharSequence detail) {
         Switch control = new Switch(this);
-        addRow(group, getString(title), getString(detail), control, () -> {
+        addRow(group, getString(title), detail, control, () -> {
             if (control.isEnabled()) control.toggle();
         });
         return control;
     }
 
-    private void addRow(LinearLayout group, String title, String detail, View trailing, Runnable action) {
+    private void addRow(LinearLayout group, String title, CharSequence detail, View trailing, Runnable action) {
         LinearLayout row = new LinearLayout(this);
         row.setMinimumHeight(dp(52));
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -1031,6 +1181,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        UpdateInstaller.resultListener = installResultListener;
         getSharedPreferences(PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(pinPreferenceChanged);
     }
 
@@ -1038,9 +1189,11 @@ public final class MainActivity extends Activity {
         super.onResume();
         PencilWatchService.syncMonitoring(this);
         refreshStatus();
+        handleUpdateInstallResult();
     }
 
     @Override protected void onStop() {
+        if (UpdateInstaller.resultListener == installResultListener) UpdateInstaller.resultListener = null;
         getSharedPreferences(PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(pinPreferenceChanged);
         super.onStop();
     }
@@ -1053,8 +1206,146 @@ public final class MainActivity extends Activity {
         updateWorker.shutdownNow();
         handler.removeCallbacksAndMessages(null);
         cancelGapMotion();
+        if (testMotion != null) testMotion.cancel();
         if (previewMotion != null) previewMotion.cancel();
         super.onDestroy();
+    }
+
+    private void sendTestNotification() {
+        if (testingNotification) return;
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, POST_TEST_NOTIFICATION_PERMISSION);
+            return;
+        }
+        previewMusicThenPostTestNotification();
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != POST_TEST_NOTIFICATION_PERMISSION || results.length == 0) return;
+        if (results[0] == PackageManager.PERMISSION_GRANTED) {
+            previewMusicThenPostTestNotification();
+        } else {
+            Toast.makeText(this, R.string.test_notifications_blocked, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void previewMusicThenPostTestNotification() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel(TEST_NOTIFICATION_CHANNEL,
+                getString(R.string.test_notification_channel), NotificationManager.IMPORTANCE_HIGH));
+        NotificationChannel channel = manager.getNotificationChannel(TEST_NOTIFICATION_CHANNEL);
+        if (!manager.areNotificationsEnabled() || channel == null
+                || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+            Toast.makeText(this, R.string.test_notifications_blocked, Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        setTestingNotification(true);
+        updateTestProgress(0f);
+        startTestSequence(SystemClock.uptimeMillis());
+    }
+
+    private void startTestSequence(long requestedAt) {
+        if (NowPlaying.playingTrackOutside(this, null) != null) {
+            postTestNotification(null);
+            return;
+        }
+
+        if (StatusBarGestureService.popupBlocksMusicSample()
+                && SystemClock.uptimeMillis() - requestedAt < SYSTEM_BANNER_TIMEOUT_MS) {
+            handler.postDelayed(() -> startTestSequence(requestedAt), 150L);
+            return;
+        }
+
+        Drawable artwork = getDrawable(R.drawable.ic_now_playing);
+        String title = getString(R.string.sample_music_title);
+        String detail = getString(R.string.sample_music_detail);
+        NotchEntry sample = new NotchEntry(NotchEntry.SAMPLE_MUSIC, artwork, title, detail, null);
+        boolean shown = StatusBarGestureService.showMusicSample(sample);
+        if (!shown) {
+            IslandNotification.Style style = selectedStyle(this);
+            int gap = style == IslandNotification.Style.ISLAND ? islandGap(this) : 0;
+            shown = IslandNotification.showOverlay(this, artwork, title, detail, style, dockSize(this), gap);
+        }
+
+        if (shown) {
+            animateTestProgress(0.15f, SAMPLE_MUSIC_LEAD_MS);
+            handler.postDelayed(() -> postTestNotification(sample), SAMPLE_MUSIC_LEAD_MS);
+        } else {
+            postTestNotification(null);
+        }
+    }
+
+    private void postTestNotification(NotchEntry sample) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        Intent destination = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent open = PendingIntent.getActivity(this, 0, destination, PendingIntent.FLAG_IMMUTABLE);
+        String message = getString(R.string.test_notification_message);
+        Notification notice = new Notification.Builder(this, TEST_NOTIFICATION_CHANNEL)
+                .setSmallIcon(R.drawable.ic_dock_gesture)
+                .setContentTitle(getString(R.string.test_notification_title))
+                .setContentText(message)
+                .setStyle(new Notification.BigTextStyle().bigText(message))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build();
+        manager.notify(TEST_NOTIFICATION_ID, notice);
+        if (appBannersEnabled(this)) {
+            long duration = StatusBarGestureService.NOTCH_IDLE_MS;
+            if (sample != null) {
+                duration += NotchExpansion.DROP_MORPH_MS + StatusBarGestureService.MUSIC_SAMPLE_RETURN_MS;
+            }
+            completeTestAfter(duration);
+        } else {
+            animateTestProgress(0.88f, 6000L);
+            awaitSystemTestBanner(sample, SystemClock.uptimeMillis(), false);
+        }
+    }
+
+    private void awaitSystemTestBanner(NotchEntry sample, long postedAt, boolean wasVisible) {
+        boolean visible = StatusBarGestureService.systemBannerVisible();
+        long elapsed = SystemClock.uptimeMillis() - postedAt;
+        if (elapsed < SYSTEM_BANNER_TIMEOUT_MS
+                && (visible || (!wasVisible && elapsed < SYSTEM_BANNER_WAIT_MS))) {
+            handler.postDelayed(() -> awaitSystemTestBanner(sample, postedAt, wasVisible || visible), 60L);
+            return;
+        }
+        boolean returned = sample != null && NowPlaying.playingTrackOutside(this, null) == null
+                && StatusBarGestureService.returnMusicSample(sample);
+        completeTestAfter(returned ? StatusBarGestureService.MUSIC_SAMPLE_RETURN_MS : 180L);
+    }
+
+    private void completeTestAfter(long duration) {
+        animateTestProgress(1f, duration);
+        handler.postDelayed(() -> {
+            setTestingNotification(false);
+            if (testMotion != null) testMotion.cancel();
+            updateTestProgress(0f);
+        }, duration);
+    }
+
+    private void animateTestProgress(float target, long duration) {
+        if (testMotion != null) testMotion.cancel();
+        testMotion = ValueAnimator.ofFloat(testProgressAmount, target);
+        testMotion.setInterpolator(new LinearInterpolator());
+        testMotion.setDuration(duration);
+        testMotion.addUpdateListener(frame -> updateTestProgress((float) frame.getAnimatedValue()));
+        testMotion.start();
+    }
+
+    private void updateTestProgress(float amount) {
+        testProgressAmount = amount;
+        if (testProgress != null) testProgress.setLevel(Math.round(amount * 10000));
+    }
+
+    private void setTestingNotification(boolean testing) {
+        testingNotification = testing;
+        if (testButton != null && Build.VERSION.SDK_INT >= 30) {
+            testButton.setStateDescription(testing ? getString(R.string.testing_notification) : null);
+        }
     }
 
     private void showNotificationPreview() {
@@ -1311,7 +1602,7 @@ public final class MainActivity extends Activity {
         return view;
     }
 
-    private TextView label(String text, int size, int color, boolean strong) {
+    private TextView label(CharSequence text, int size, int color, boolean strong) {
         TextView view = new TextView(this);
         view.setText(text);
         view.setTextSize(size);
