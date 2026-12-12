@@ -39,9 +39,11 @@ if [[ "${1:-}" != "--library-only" ]]; then
     shizuku_classpath=$(IFS=:; printf '%s' "${shizuku_jars[*]}")
     "$tools/aidl" --lang=java -I src -o "$stage/generated" src/local/droplet/poc/IPencilMenuService.aidl
 
+    mkdir -p "$stage/apk-assets/licenses"
+    cp LICENSE licenses/Shizuku-API.txt "$stage/apk-assets/licenses/"
     "$tools/aapt2" compile --dir res -o "$stage/resources.zip"
     "$tools/aapt2" link -I "$platform" --manifest AndroidManifest.xml \
-        --java "$stage/generated" -o "$stage/unsigned.apk" "$stage/resources.zip"
+        --java "$stage/generated" -A "$stage/apk-assets" -o "$stage/unsigned.apk" "$stage/resources.zip"
 
     # Compile the sample against the same classes.jar distributed in the AAR.
     unzip -p "$stage/IslandNotification.aar" classes.jar > "$stage/island.jar"

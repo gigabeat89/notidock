@@ -87,3 +87,7 @@ val shown = IslandNotification.showOverlay(
 ใช้ JDK 17 หรือ 21, Android SDK Platform 34 และ Build Tools 36.0.0 ตั้งค่า `JAVA_HOME` กับ `ANDROID_HOME` แล้วเรียก `./build.sh` เพื่อสร้าง `build/IslandNotification.aar` และ `build/Droplet-PoC.apk` ใช้ `./build.sh --library-only` เพื่อสร้างเฉพาะ AAR
 
 ซอร์ส library อยู่ใน `island/` และแอปตัวอย่างอยู่ใน `src/` แอปตัวอย่างคอมไพล์จากคลาสใน AAR เดียวกับไฟล์ที่แจก
+
+## ไลเซนส์
+
+NotiDock ใช้ฟรีและแชร์ลิงก์ดาวน์โหลดทางการหรือแจก APK ต้นฉบับแบบไม่คิดเงินได้ การขายหรือแจกแบบเก็บเงินต้องขออนุญาตเป็นลายลักษณ์อักษร ดู [NotiDock Free Use License](LICENSE) และ [ไลเซนส์ของ Shizuku API](licenses/Shizuku-API.txt)
