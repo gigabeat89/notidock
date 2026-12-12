@@ -37,6 +37,7 @@ import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.Toast;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.FrameLayout;
 
@@ -397,6 +398,7 @@ public final class StatusBarGestureService extends AccessibilityService {
             listeningForScreen = true;
         }
         updateSystemWindows();
+        updateForegroundApp();
         log("Accessibility service connected");
         showHandleWhenUnlocked();
         refreshWifiDirect();
@@ -410,6 +412,7 @@ public final class StatusBarGestureService extends AccessibilityService {
                     | AccessibilityEvent.WINDOWS_CHANGE_TITLE;
             if (Build.VERSION.SDK_INT < 28 || (event.getWindowChanges() & changes) != 0) {
                 updateSystemWindows();
+                updateForegroundApp();
             }
             return;
         }
@@ -438,24 +441,50 @@ public final class StatusBarGestureService extends AccessibilityService {
             main.removeCallbacks(resumeAfterHeadphonePopup);
             main.postDelayed(resumeAfterHeadphonePopup, HEADPHONE_POPUP_EXIT_MS);
         }
-        String previous = foregroundApp;
-        foregroundApp = pkg;
-        if (!pkg.equals(previous)) {
-            lastOpened.put(pkg, SystemClock.elapsedRealtime());
-            if (mediaNotch != null && musicTransition == null
-                    && (isForegroundTrack(primaryEntry) || isForegroundTrack(secondaryEntry)
-                            || NowPlaying.isPlayingFrom(this, pkg))) {
-                closePanel("Media app opened: " + pkg, true);
-                return;
-            } else {
-                schedulePinnedPlaybackCheck();
+        updateForegroundApp();
+    }
+
+    private String focusedAppPackage() {
+        String pkg = null;
+        for (AccessibilityWindowInfo window : getWindows()) {
+            if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION
+                    && window.isFocused() && !window.isInPictureInPictureMode()) {
+                AccessibilityNodeInfo root = window.getRoot();
+                if (root != null) {
+                    CharSequence name = root.getPackageName();
+                    if (name != null) {
+                        pkg = name.toString();
+                    }
+                    root.recycle();
+                }
             }
+            window.recycle();
         }
-        if (notificationShade || previous == null || previous.equals(pkg) || surface == null) {
+        return pkg;
+    }
+
+    private void updateForegroundApp() {
+        // The recents gesture can emit window-state events while no app window has focus.
+        String pkg = focusedAppPackage();
+        String previous = foregroundApp;
+        if (pkg == null || pkg.equals(previous)) {
+            return;
+        }
+        foregroundApp = pkg;
+        lastOpened.put(pkg, SystemClock.elapsedRealtime());
+        if (mediaNotch != null && musicTransition == null
+                && (isForegroundTrack(primaryEntry) || isForegroundTrack(secondaryEntry)
+                        || NowPlaying.isPlayingFrom(this, pkg))) {
+            closePanel("Media app opened: " + pkg, true);
+            return;
+        }
+        schedulePinnedPlaybackCheck();
+        if (notificationShade || previous == null || surface == null) {
             return;
         }
         main.postDelayed(() -> {
-            if (showingSystemPopup() || !pkg.equals(foregroundApp) || surface == null) {
+            if (showingSystemPopup() || !pkg.equals(foregroundApp) || surface == null
+                    || !pkg.equals(focusedAppPackage())) {
                 return;
             }
             NowPlaying.Track track = NowPlaying.playingFrom(this, previous);
