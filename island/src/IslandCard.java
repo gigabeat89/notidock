@@ -21,6 +21,7 @@ import android.view.View;
 import android.view.ViewPropertyAnimator;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
 
 final class IslandCard extends View {
     static final int HEIGHT_DP = 58;
@@ -58,6 +59,9 @@ final class IslandCard extends View {
     private Animator animator;
     private float spread;
     private float messageWidth;
+    private boolean scrollMessage;
+    private ValueAnimator messageMotion;
+    private float messageOffset;
     private boolean trailingStatus;
 
     IslandCard(Context context, Drawable icon, CharSequence title, CharSequence message,
@@ -86,6 +90,10 @@ final class IslandCard extends View {
     private Drawable copyDrawable(Drawable drawable) {
         Drawable.ConstantState state = drawable == null ? null : drawable.getConstantState();
         return state == null ? drawable : state.newDrawable(getResources()).mutate();
+    }
+
+    void enableMessageScroll() {
+        scrollMessage = true;
     }
 
     void play(Runnable onEnd) {
@@ -225,6 +233,7 @@ final class IslandCard extends View {
             animate().cancel();
         }
         cancelAnimator();
+        if (messageMotion != null) messageMotion.cancel();
         super.onDetachedFromWindow();
     }
 
@@ -253,10 +262,26 @@ final class IslandCard extends View {
         fittedTitle = TextUtils.ellipsize(title, paint, available, TextUtils.TruncateAt.END);
         paint.setTypeface(bodyFace);
         paint.setTextSize(12);
-        fittedMessage = TextUtils.ellipsize(message, paint,
-                Math.max(0, available - (trailingStatus ? 0 : statusOffset())),
-                TextUtils.TruncateAt.END);
+        float messageSpace = Math.max(0, available - (trailingStatus ? 0 : statusOffset()));
+        fittedMessage = scrollMessage ? message
+                : TextUtils.ellipsize(message, paint, messageSpace, TextUtils.TruncateAt.END);
         messageWidth = paint.measureText(fittedMessage, 0, fittedMessage.length());
+        if (scrollMessage) {
+            if (messageMotion != null) messageMotion.cancel();
+            messageOffset = 0f;
+            float overflow = messageWidth - messageSpace;
+            if (overflow > 0f) {
+                messageMotion = ValueAnimator.ofFloat(0f, overflow);
+                messageMotion.setStartDelay(600);
+                messageMotion.setDuration(Math.min(2400L, Math.round(overflow * 25f)));
+                messageMotion.setInterpolator(new LinearInterpolator());
+                messageMotion.addUpdateListener(frame -> {
+                    messageOffset = (float) frame.getAnimatedValue();
+                    invalidate();
+                });
+                messageMotion.start();
+            }
+        }
     }
 
     @Override
@@ -334,7 +359,14 @@ final class IslandCard extends View {
             statusIcon.setBounds(iconLeft, iconTop, iconLeft + STATUS_ICON_DP, iconTop + STATUS_ICON_DP);
             statusIcon.draw(canvas);
         }
-        canvas.drawText(fittedMessage, 0, fittedMessage.length(), textAnchor, messageY, paint);
+        if (scrollMessage) {
+            int save = canvas.save();
+            canvas.clipRect(textAnchor, 0f, halfWidth - PADDING_DP, HEIGHT_DP);
+            canvas.drawText(fittedMessage, 0, fittedMessage.length(), textAnchor - messageOffset, messageY, paint);
+            canvas.restoreToCount(save);
+        } else {
+            canvas.drawText(fittedMessage, 0, fittedMessage.length(), textAnchor, messageY, paint);
+        }
     }
 
     private int iconOffset() {

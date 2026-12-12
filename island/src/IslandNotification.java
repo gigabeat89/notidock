@@ -1,6 +1,7 @@
 package local.droplet.island;
 
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
@@ -82,6 +83,12 @@ public final class IslandNotification {
         return showOverlay(context, icon, title, message, style, false, null);
     }
 
+    /** Shows a preview overlay with a scrolling message, size percentage and top offset in dp. */
+    public static boolean showOverlay(Context context, Drawable icon, CharSequence title,
+            CharSequence message, Style style, int sizePercent, int topOffsetDp) {
+        return showOverlay(context, icon, title, message, style, false, null, sizePercent, topOffsetDp, true);
+    }
+
     /** Shows a wider leading image and right-aligned status text with an optional icon. */
     public static boolean showStatusOverlay(Context context, Drawable artwork, CharSequence title,
             CharSequence message, Drawable statusIcon) {
@@ -137,6 +144,13 @@ public final class IslandNotification {
 
     private static boolean showOverlay(Context context, Drawable icon, CharSequence title,
             CharSequence message, Style style, boolean statusLayout, Drawable statusIcon) {
+        return showOverlay(context, icon, title, message, style, statusLayout, statusIcon,
+                100, style.topOffsetDp(), false);
+    }
+
+    private static boolean showOverlay(Context context, Drawable icon, CharSequence title,
+            CharSequence message, Style style, boolean statusLayout, Drawable statusIcon,
+            int sizePercent, int topOffsetDp, boolean scrollMessage) {
         if (style == Style.NOTCH && notchReceiver != null
                 && notchReceiver.offer(context, icon, title, message, statusIcon)) {
             return true;
@@ -150,7 +164,15 @@ public final class IslandNotification {
         }
 
         WindowManager manager = app.getSystemService(WindowManager.class);
-        IslandCard card = new IslandCard(app, icon, title, message, style, statusLayout, statusIcon);
+        Context cardContext = app;
+        if (sizePercent != 100) {
+            Configuration configuration = new Configuration();
+            configuration.densityDpi = Math.round(app.getResources().getConfiguration().densityDpi
+                    * sizePercent / 100f);
+            cardContext = app.createConfigurationContext(configuration);
+        }
+        IslandCard card = new IslandCard(cardContext, icon, title, message, style, statusLayout, statusIcon);
+        if (scrollMessage) card.enableMessageScroll();
         View window = card;
         if (style == Style.NOTCH) {
             FrameLayout frame = new FrameLayout(app);
@@ -160,13 +182,13 @@ public final class IslandNotification {
         }
         View overlayWindow = window;
         WindowManager.LayoutParams layout = new WindowManager.LayoutParams(
-                Math.min(dp(app, IslandCard.WIDTH_DP), app.getResources().getDisplayMetrics().widthPixels),
-                dp(app, IslandCard.HEIGHT_DP), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                Math.min(dp(cardContext, IslandCard.WIDTH_DP), app.getResources().getDisplayMetrics().widthPixels),
+                dp(cardContext, IslandCard.HEIGHT_DP), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         layout.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        layout.y = topOffset(app, style);
+        layout.y = dp(app, topOffsetDp);
         if (Build.VERSION.SDK_INT >= 30) {
             layout.setFitInsetsTypes(0);
         }

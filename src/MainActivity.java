@@ -1,8 +1,11 @@
 package local.droplet.poc;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -26,6 +29,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -34,12 +38,15 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.PathInterpolator;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -47,14 +54,23 @@ import android.widget.Toast;
 import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.IntConsumer;
 
 import local.droplet.island.IslandNotification;
 import rikka.shizuku.Shizuku;
 
 public final class MainActivity extends Activity {
     private static final String PREFS = "droplet_preferences";
+    private static final String DOCK_SIZE = "dock_size";
+    private static final String ISLAND_GAP = "island_gap";
+    private static final int MIN_DOCK_SIZE = 85;
+    private static final int MAX_DOCK_SIZE = 115;
+    private static final int DOCK_SIZE_STEP = 5;
+    private static final int MIN_ISLAND_GAP = 3;
+    static final int MAX_ISLAND_GAP = 15;
     private static final String NOTCH_ENABLED = "notch_enabled";
     private static final String TRACK_CHANGE_NOTIFICATIONS = "track_change_notifications";
+    private static final String PIN_PLAYBACK = "pin_playback";
     private static final String APP_BANNERS = "app_banners";
     private static final String SUPPORT_EMAIL = "gigabeat.is@gmail.com";
 
@@ -66,6 +82,9 @@ public final class MainActivity extends Activity {
 
     private final ExecutorService updateWorker = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final SharedPreferences.OnSharedPreferenceChangeListener pinPreferenceChanged = (prefs, key) -> {
+        if (PIN_PLAYBACK.equals(key)) refreshNotificationControls();
+    };
     private final Shizuku.OnBinderReceivedListener shizukuConnected = this::refreshStatus;
     private final Shizuku.OnBinderDeadListener shizukuDisconnected = this::refreshStatus;
     private final Shizuku.OnRequestPermissionResultListener shizukuPermission = (request, result) -> {
@@ -75,11 +94,16 @@ public final class MainActivity extends Activity {
     private boolean changingHuaweiMenu;
     private boolean changingHeadsUp;
     private FrameLayout previewStage, sampleCard;
-    private ValueAnimator previewMotion;
+    private ValueAnimator previewMotion, gapMotion;
     private float previewIslandAmount;
+    private float previewStyleScale;
+    private int previewSize;
+    private int previewGap;
+    private FrameLayout islandGapSlot;
+    private LinearLayout islandGapSetting;
     private Appearance.Palette colors;
     private Button islandStyle, notchStyle;
-    private Switch huaweiSwitch, appSwitch, trackSwitch;
+    private Switch huaweiSwitch, appSwitch, trackSwitch, pinSwitch;
     private TextView gesturesStatus, mediaStatus, overlayStatus, batteryStatus, shizukuStatus, huaweiStatus;
     private LinearLayout permissionBox;
     private ScrollView settingsScroll;
@@ -148,9 +172,11 @@ public final class MainActivity extends Activity {
     private void buildDashboard() {
         if (previewMotion != null) previewMotion.cancel();
         previewMotion = null;
+        cancelGapMotion();
         sampleCard = null;
         appSwitch = null;
         trackSwitch = null;
+        pinSwitch = null;
         huaweiSwitch = null;
         shizukuStatus = null;
         updateButton = null;
@@ -269,6 +295,31 @@ public final class MainActivity extends Activity {
         styleControl.addView(notchStyle, new LinearLayout.LayoutParams(0, -2, 1));
         add(card, styleControl, 15);
 
+        previewSize = dockSize(this);
+        previewGap = islandGap(this);
+        add(card, dockSlider(R.string.dock_size, R.string.dock_size_value,
+                MIN_DOCK_SIZE, MAX_DOCK_SIZE, DOCK_SIZE_STEP, previewSize, value -> {
+                    previewSize = value;
+                    updatePreviewScale();
+                }, value -> {
+                    if (value == dockSize(this)) return;
+                    saveDockSetting(DOCK_SIZE, value);
+                    StatusBarGestureService.refreshDockSize();
+                }), 12);
+        islandGapSetting = dockSlider(R.string.island_gap, R.string.island_gap_value,
+                MIN_ISLAND_GAP, MAX_ISLAND_GAP, 1, previewGap, value -> {
+                    previewGap = value;
+                    if (sampleCard != null) sampleCard.setTranslationY(dp(value) * previewIslandAmount);
+                }, value -> {
+                    if (value == islandGap(this)) return;
+                    saveDockSetting(ISLAND_GAP, value);
+                    StatusBarGestureService.refreshIslandGap();
+                });
+        islandGapSetting.setPadding(0, dp(4), 0, 0);
+        islandGapSlot = new FrameLayout(this);
+        islandGapSlot.addView(islandGapSetting, new FrameLayout.LayoutParams(-1, -2));
+        card.addView(islandGapSlot, new LinearLayout.LayoutParams(-1, -2));
+
         previewStage = new FrameLayout(this);
         GradientDrawable stage = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{colors.accentWash, colors.rail});
@@ -280,9 +331,9 @@ public final class MainActivity extends Activity {
         stageLayout.topMargin = dp(14);
         card.addView(previewStage, stageLayout);
 
-        Button play = button(getString(R.string.preview), colors.accent, 0, colors.onAccent, 13);
-        play.setOnClickListener(view -> showNotificationPreview());
-        add(card, play, 15);
+        Button test = button(getString(R.string.send_test_notification), colors.accent, 0, colors.onAccent, 13);
+        test.setOnClickListener(view -> showNotificationPreview());
+        add(card, test, 15);
 
         TextView pinTitle = label(getString(R.string.pin_title), 14, colors.text, true);
         pinTitle.setAccessibilityHeading(true);
@@ -291,9 +342,58 @@ public final class MainActivity extends Activity {
         return card;
     }
 
+    private LinearLayout dockSlider(int title, int valueFormat, int min, int max, int step, int initial,
+            IntConsumer preview, IntConsumer save) {
+        LinearLayout group = column();
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name = label(getString(title), 14, colors.text, true);
+        int labelId = View.generateViewId();
+        name.setLabelFor(labelId);
+        header.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView current = label(getString(valueFormat, initial), 13, colors.muted, false);
+        header.addView(current);
+        group.addView(header);
+
+        SeekBar slider = new SeekBar(this);
+        slider.setId(labelId);
+        slider.setMax((max - min) / step);
+        slider.setProgress((initial - min) / step);
+        if (Build.VERSION.SDK_INT >= 30) slider.setStateDescription(current.getText());
+        slider.setProgressTintList(ColorStateList.valueOf(colors.accent));
+        slider.setThumbTintList(ColorStateList.valueOf(colors.accent));
+        group.addView(slider, new LinearLayout.LayoutParams(-1, dp(48)));
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
+
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+                dragging = true;
+            }
+
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                int value = min + progress * step;
+                current.setText(getString(valueFormat, value));
+                if (Build.VERSION.SDK_INT >= 30) bar.setStateDescription(current.getText());
+                preview.accept(value);
+                if (!dragging) save.accept(value);
+            }
+
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                dragging = false;
+                save.accept(min + bar.getProgress() * step);
+            }
+        });
+        return group;
+    }
+
     private LinearLayout buildNotifications() {
         LinearLayout group = card();
         group.addView(sectionTitle(R.string.playback));
+        pinSwitch = addSwitch(group, R.string.pin_title, R.string.pin_playback_detail);
+        pinSwitch.setOnCheckedChangeListener((view, enabled) -> {
+            if (!updatingControls) setPlaybackPinned(this, enabled);
+        });
         trackSwitch = addSwitch(group, R.string.track_alerts, R.string.track_alerts_detail);
         trackSwitch.setOnCheckedChangeListener((view, enabled) ->
                 updateNotificationOption(TRACK_CHANGE_NOTIFICATIONS, enabled));
@@ -497,6 +597,8 @@ public final class MainActivity extends Activity {
         group.addView(sectionTitle(R.string.about));
         addLink(group, R.string.terms_title, 0, this::showTerms);
         divider(group);
+        addLink(group, R.string.privacy_title, 0, this::showPrivacy);
+        divider(group);
         addLink(group, R.string.diag_title, R.string.diag_detail, this::showDiagnostics);
         divider(group);
         addLink(group, R.string.contact_developer, R.string.contact_detail, this::showContact);
@@ -565,6 +667,15 @@ public final class MainActivity extends Activity {
         return context.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(TRACK_CHANGE_NOTIFICATIONS, false);
     }
 
+    static boolean playbackPinned(Context context) {
+        return context.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PIN_PLAYBACK, false);
+    }
+
+    static void setPlaybackPinned(Context context, boolean pinned) {
+        context.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PIN_PLAYBACK, pinned).apply();
+        StatusBarGestureService.refreshPlaybackPin(pinned);
+    }
+
     static boolean appBannersEnabled(Context context) {
         return context.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(APP_BANNERS, false)
                 && !HuaweiPencilMenu.headsUpEnabled(context);
@@ -575,6 +686,21 @@ public final class MainActivity extends Activity {
         return notch ? IslandNotification.Style.NOTCH : IslandNotification.Style.ISLAND;
     }
 
+    static int dockSize(Context context) {
+        return Math.max(MIN_DOCK_SIZE, Math.min(MAX_DOCK_SIZE,
+                context.getSharedPreferences(PREFS, MODE_PRIVATE).getInt(DOCK_SIZE, 100)));
+    }
+
+    static int islandGap(Context context) {
+        return Math.max(MIN_ISLAND_GAP, Math.min(MAX_ISLAND_GAP,
+                context.getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .getInt(ISLAND_GAP, IslandNotification.Style.ISLAND.topOffsetDp())));
+    }
+
+    private void saveDockSetting(String key, int value) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(key, value).apply();
+    }
+
     private void selectStyle(IslandNotification.Style style) {
         if (selectedStyle(this) == style) {
             showNotificationPreview();
@@ -583,6 +709,7 @@ public final class MainActivity extends Activity {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putBoolean(NOTCH_ENABLED, style == IslandNotification.Style.NOTCH).apply();
         updateStyleButtons(style);
+        animateIslandGap(style == IslandNotification.Style.ISLAND);
         DiagLog.record("Dock style changed to " + style);
         StatusBarGestureService.refreshStyle(style);
         animatePreviewStyle(style);
@@ -591,6 +718,7 @@ public final class MainActivity extends Activity {
     private void refreshStyle() {
         IslandNotification.Style style = selectedStyle(this);
         updateStyleButtons(style);
+        finishIslandGapLayout(style == IslandNotification.Style.ISLAND);
         previewStage.removeAllViews();
         FrameLayout screen = new FrameLayout(this);
         GradientDrawable wallpaper = new GradientDrawable(GradientDrawable.Orientation.TR_BL,
@@ -613,7 +741,7 @@ public final class MainActivity extends Activity {
         ImageView artwork = new ImageView(this);
         artwork.setImageDrawable(previewIcon());
         sampleContent.addView(artwork, new LinearLayout.LayoutParams(dp(34), dp(34)));
-        TextView sampleTitle = label(getString(R.string.preview), 14, 0xfff1f4ff, true);
+        TextView sampleTitle = label(getString(R.string.test_notification_title), 14, 0xfff1f4ff, true);
         LinearLayout.LayoutParams sampleTitleLayout = new LinearLayout.LayoutParams(0, -2, 1);
         sampleTitleLayout.setMarginStart(dp(9));
         sampleContent.addView(sampleTitle, sampleTitleLayout);
@@ -623,12 +751,81 @@ public final class MainActivity extends Activity {
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         setPreviewShape(style == IslandNotification.Style.ISLAND ? 1f : 0f);
         setPreviewWidth(dp(style == IslandNotification.Style.ISLAND ? 205 : 226));
-        sampleCard.setTranslationY(dp(style.topOffsetDp()));
+        previewStyleScale = 1f;
+        updatePreviewScale();
+        sampleCard.setTranslationY(dp(previewGap) * previewIslandAmount);
     }
 
     private void updateStyleButtons(IslandNotification.Style style) {
         updateStyleButton(islandStyle, style == IslandNotification.Style.ISLAND);
         updateStyleButton(notchStyle, style == IslandNotification.Style.NOTCH);
+    }
+
+    private void animateIslandGap(boolean visible) {
+        cancelGapMotion();
+        FrameLayout slot = islandGapSlot;
+        View row = islandGapSetting;
+        if (slot.getWidth() == 0) {
+            finishIslandGapLayout(visible);
+            return;
+        }
+
+        int startHeight = slot.getLayoutParams().height;
+        final int fromHeight = startHeight == ViewGroup.LayoutParams.WRAP_CONTENT
+                ? slot.getHeight() : startHeight;
+        float startAlpha = row.getAlpha();
+        row.measure(View.MeasureSpec.makeMeasureSpec(slot.getWidth(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int fullHeight = row.getMeasuredHeight();
+        setLayoutHeight(row, fullHeight);
+        setLayoutHeight(slot, fromHeight);
+        row.setVisibility(View.VISIBLE);
+        row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+
+        int endHeight = visible ? fullHeight : 0;
+        float endAlpha = visible ? 1f : 0f;
+        gapMotion = ValueAnimator.ofFloat(0f, 1f);
+        gapMotion.setDuration(280);
+        gapMotion.setInterpolator(new PathInterpolator(0.2f, 0f, 0.2f, 1f));
+        gapMotion.addUpdateListener(frame -> {
+            float fraction = (float) frame.getAnimatedValue();
+            float alpha = startAlpha + (endAlpha - startAlpha) * fraction;
+            row.setAlpha(alpha);
+            row.setTranslationY(-dp(8) * (1f - alpha));
+            setLayoutHeight(slot, Math.round(endHeight * fraction + fromHeight * (1f - fraction)));
+        });
+        gapMotion.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                gapMotion = null;
+                finishIslandGapLayout(visible);
+            }
+        });
+        gapMotion.start();
+    }
+
+    private void finishIslandGapLayout(boolean visible) {
+        islandGapSetting.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
+        islandGapSetting.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        islandGapSetting.setAlpha(visible ? 1f : 0f);
+        islandGapSetting.setTranslationY(0f);
+        setLayoutHeight(islandGapSetting, ViewGroup.LayoutParams.WRAP_CONTENT);
+        setLayoutHeight(islandGapSlot, visible ? ViewGroup.LayoutParams.WRAP_CONTENT : 0);
+    }
+
+    private void cancelGapMotion() {
+        if (gapMotion != null) {
+            gapMotion.removeAllListeners();
+            gapMotion.cancel();
+            gapMotion = null;
+        }
+    }
+
+    private void setLayoutHeight(View view, int height) {
+        ViewGroup.LayoutParams layout = view.getLayoutParams();
+        if (layout.height != height) {
+            layout.height = height;
+            view.setLayoutParams(layout);
+        }
     }
 
     private void setPreviewShape(float amount) {
@@ -638,6 +835,15 @@ public final class MainActivity extends Activity {
         float bottom = dp(23) + (pillRadius - dp(23)) * amount;
         ((GradientDrawable) sampleCard.getBackground()).setCornerRadii(
                 new float[]{top, top, top, top, bottom, bottom, bottom, bottom});
+    }
+
+    private void updatePreviewScale() {
+        if (sampleCard == null) return;
+        float scale = previewSize / 100f;
+        sampleCard.setPivotX(sampleCard.getLayoutParams().width / 2f);
+        sampleCard.setPivotY(0f);
+        sampleCard.setScaleX(scale * previewStyleScale);
+        sampleCard.setScaleY(scale);
     }
 
     private void setPreviewWidth(int width) {
@@ -655,8 +861,7 @@ public final class MainActivity extends Activity {
         int startWidth = sampleCard.getLayoutParams().width;
         int endWidth = dp(style == IslandNotification.Style.ISLAND ? 205 : 226);
         float startY = sampleCard.getTranslationY();
-        float endY = dp(style.topOffsetDp());
-        float startScale = sampleCard.getScaleX();
+        float startScale = previewStyleScale;
         previewMotion = ValueAnimator.ofFloat(0f, 1f);
         previewMotion.setDuration(NotchExpansion.STYLE_TRANSITION_MS);
         previewMotion.setInterpolator(NotchExpansion.STYLE_TRANSITION_EASING);
@@ -665,8 +870,10 @@ public final class MainActivity extends Activity {
             float amount = Math.min(1f, progress);
             setPreviewShape(startShape + (endShape - startShape) * amount);
             setPreviewWidth(Math.round(startWidth + (endWidth - startWidth) * amount));
+            float endY = dp(previewGap) * endShape;
             sampleCard.setTranslationY(startY + (endY - startY) * amount);
-            sampleCard.setScaleX(NotchExpansion.styleTransitionScale(startScale, progress));
+            previewStyleScale = NotchExpansion.styleTransitionScale(startScale, progress);
+            updatePreviewScale();
         });
         previewMotion.start();
     }
@@ -822,10 +1029,20 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        getSharedPreferences(PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(pinPreferenceChanged);
+    }
+
     @Override protected void onResume() {
         super.onResume();
         PencilWatchService.syncMonitoring(this);
         refreshStatus();
+    }
+
+    @Override protected void onStop() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(pinPreferenceChanged);
+        super.onStop();
     }
 
     @Override protected void onDestroy() {
@@ -835,17 +1052,21 @@ public final class MainActivity extends Activity {
         huaweiMenu.cancel();
         updateWorker.shutdownNow();
         handler.removeCallbacksAndMessages(null);
+        cancelGapMotion();
         if (previewMotion != null) previewMotion.cancel();
         super.onDestroy();
     }
 
     private void showNotificationPreview() {
         Drawable icon = previewIcon();
-        String title = getString(R.string.preview);
+        String title = getString(R.string.test_notification_title);
+        String message = getString(R.string.test_notification_message);
         NotchEntry preview = new NotchEntry(NotchEntry.APP_NOTICE + getPackageName(),
-                icon, title, null, null);
+                icon, title, message, null);
         if (StatusBarGestureService.showPreview(preview)) return;
-        if (!IslandNotification.showOverlay(this, icon, title, null, selectedStyle(this))) {
+        IslandNotification.Style style = selectedStyle(this);
+        int gap = style == IslandNotification.Style.ISLAND ? islandGap(this) : 0;
+        if (!IslandNotification.showOverlay(this, icon, title, message, style, dockSize(this), gap)) {
             showPermissionBox(R.string.overlay_required);
         }
     }
@@ -859,9 +1080,13 @@ public final class MainActivity extends Activity {
 
         Bitmap rounded = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Canvas canvas = new Canvas(rounded);
+        float radius = dp(MediaPanel.ARTWORK_CORNER_DP);
+        paint.setColor(MediaPanel.ARTWORK_BACKGROUND);
+        canvas.drawRoundRect(0, 0, size, size, radius, radius, paint);
+        paint.setColor(Color.WHITE);
         paint.setShader(new BitmapShader(artwork, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
-        float radius = size * 0.28f;
-        new Canvas(rounded).drawRoundRect(0, 0, size, size, radius, radius, paint);
+        canvas.drawRoundRect(0, 0, size, size, radius, radius, paint);
         return new BitmapDrawable(getResources(), rounded);
     }
 
@@ -886,12 +1111,14 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshNotificationControls() {
+        if (settingsOpen) return;
         updatingControls = true;
         if (appSwitch != null) {
             appSwitch.setChecked(appBannersEnabled(this));
             appSwitch.setEnabled(!changingHeadsUp && !changingHuaweiMenu);
         }
         if (trackSwitch != null) trackSwitch.setChecked(trackChangeNotifications(this));
+        if (pinSwitch != null) pinSwitch.setChecked(playbackPinned(this));
         if (huaweiSwitch != null) {
             Boolean enabled = HuaweiPencilMenu.enabled(this);
             huaweiSwitch.setChecked(Boolean.FALSE.equals(enabled));
@@ -935,9 +1162,21 @@ public final class MainActivity extends Activity {
         LinearLayout content = dialogContent();
         addTerm(content, R.string.terms_use, R.string.terms_use_detail);
         addTerm(content, R.string.terms_compatibility, R.string.terms_compatibility_detail);
-        addTerm(content, R.string.terms_data, R.string.terms_data_detail);
-        add(content, label(getString(R.string.terms_contact_detail), 14, colors.muted, false), 12);
+        addTerm(content, R.string.advanced_settings, R.string.terms_advanced_notifications);
+        add(content, label(getString(R.string.terms_advanced_pencil), 14, colors.muted, false), 8);
         new AlertDialog.Builder(this).setTitle(R.string.terms_title).setView(dialogScroll(content))
+                .setPositiveButton(R.string.close, null).show();
+    }
+
+    private void showPrivacy() {
+        LinearLayout content = dialogContent();
+        addTerm(content, R.string.notification_access, R.string.privacy_notification_detail);
+        addTerm(content, R.string.gestures_access, R.string.privacy_accessibility_detail);
+        addTerm(content, R.string.privacy_device_title, R.string.privacy_device_detail);
+        addTerm(content, R.string.diag_title, R.string.privacy_diagnostics_detail);
+        addTerm(content, R.string.privacy_updates_title, R.string.privacy_updates_detail);
+        addTerm(content, R.string.contact_developer, R.string.privacy_contact_detail);
+        new AlertDialog.Builder(this).setTitle(R.string.privacy_title).setView(dialogScroll(content))
                 .setPositiveButton(R.string.close, null).show();
     }
 
@@ -959,39 +1198,68 @@ public final class MainActivity extends Activity {
     }
 
     private void showDiagnostics() {
-        LinearLayout content = dialogContent();
-        TextView report = label(DiagLog.buildReport(this), 12, colors.text, false);
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        Configuration config = getResources().getConfiguration();
+        int width = Math.min(560, config.screenWidthDp - 32);
+        LinearLayout panel = column();
+        panel.setPadding(dp(18), dp(18), dp(18), dp(18));
+        panel.setBackground(shape(colors.background, 0, 18));
+        TextView title = label(getString(R.string.diag_title), 19, colors.text, true);
+        title.setAccessibilityHeading(true);
+        panel.addView(title);
+
+        TextView report = label(DiagLog.buildReport(this), 11, colors.text, false);
         report.setTypeface(Typeface.MONOSPACE);
         report.setTextIsSelectable(true);
-        content.addView(report);
-        LinearLayout panel = column();
-        ScrollView scroll = dialogScroll(content);
-        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout actions = column();
-        actions.setPadding(dp(16), 0, dp(16), 0);
-        LinearLayout first = new LinearLayout(this);
-        LinearLayout second = new LinearLayout(this);
-        actions.addView(first);
-        actions.addView(second);
-        addDialogAction(first, R.string.diag_refresh, () -> report.setText(DiagLog.buildReport(this)));
-        addDialogAction(first, R.string.diag_copy, () -> copyReport(report.getText().toString()));
-        addDialogAction(second, R.string.diag_share, () -> shareReport(report.getText().toString()));
-        addDialogAction(second, R.string.diag_email, () -> composeEmail(
+        report.setLineSpacing(dp(2), 1f);
+
+        LinearLayout banner = new LinearLayout(this);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        banner.setPadding(dp(12), dp(5), dp(6), dp(5));
+        banner.setBackground(shape(colors.accentWash, colors.accent, 12));
+        TextView detail = label(getString(R.string.diag_detail), 13, colors.accent, true);
+        banner.addView(detail, new LinearLayout.LayoutParams(0, -2, 1));
+        addDiagnosticsAction(banner, R.string.diag_refresh, false,
+                () -> report.setText(DiagLog.buildReport(this)));
+        add(panel, banner, 10);
+
+        ScrollView scroll = dialogScroll(report);
+        scroll.setBackground(shape(colors.surface, colors.border, 12));
+        scroll.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams logLayout = new LinearLayout.LayoutParams(-1, 0, 1);
+        logLayout.topMargin = dp(10);
+        panel.addView(scroll, logLayout);
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        addDiagnosticsAction(footer, R.string.diag_copy, false, () -> copyReport(report.getText().toString()));
+        addDiagnosticsAction(footer, R.string.diag_share, false, () -> shareReport(report.getText().toString()));
+        add(panel, footer, 12);
+        if (width < 440 * config.fontScale) {
+            footer = new LinearLayout(this);
+            footer.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            add(panel, footer, 8);
+        }
+        addDiagnosticsAction(footer, R.string.diag_email, true, () -> composeEmail(
                 "NotiDock Diagnostics", report.getText().toString()));
-        panel.addView(actions);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(R.string.diag_title)
-                .setView(panel).setPositiveButton(R.string.close, null).show();
+        addDiagnosticsAction(footer, R.string.close, false, dialog::dismiss);
+
+        dialog.setContentView(panel);
+        dialog.show();
         if (dialog.getWindow() != null) {
-            int height = getResources().getConfiguration().screenHeightDp;
-            dialog.getWindow().setLayout(Math.min(dp(600), getResources().getDisplayMetrics().widthPixels - dp(24)),
-                    dp(Math.min(600, height * 9 / 10)));
+            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+            dialog.getWindow().setLayout(dp(width), dp(Math.min(620, config.screenHeightDp * 4 / 5)));
         }
     }
 
-    private void addDialogAction(LinearLayout row, int title, Runnable action) {
-        Button button = button(getString(title), colors.surface, 0, colors.accent, 10);
+    private void addDiagnosticsAction(LinearLayout row, int title, boolean primary, Runnable action) {
+        Button button = button(getString(title), primary ? colors.accent : colors.surface,
+                primary ? colors.accent : colors.border, primary ? colors.onAccent : colors.accent, 12);
         button.setOnClickListener(view -> action.run());
-        row.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-2, -2);
+        if (row.getChildCount() > 0) layout.setMarginStart(dp(8));
+        row.addView(button, layout);
     }
 
     private void copyReport(String report) {

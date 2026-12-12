@@ -358,6 +358,8 @@ final class NotchExpansion extends FrameLayout {
                 .setInterpolator(new DecelerateInterpolator(1.5f)).start();
     }
 
+    int compactHeight() { return compactHeight; }
+
     int expandedHeight() { return expandedHeight; }
 
     void expand() {

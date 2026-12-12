@@ -35,6 +35,8 @@ final class MediaPanel {
     private static final int MUTED = 0xffb4bdc6;
     static final int CARD_HEIGHT = 176;
     static final int HEADER_HEIGHT = 42;
+    static final int ARTWORK_CORNER_DP = 9;
+    static final int ARTWORK_BACKGROUND = 0xff18272b;
     private static final int NOTCH_ARTWORK_SIZE = 36;
     static final int RECORDING_HEIGHT = 58;
 
@@ -138,8 +140,8 @@ final class MediaPanel {
             artwork = new ImageView(context);
             artwork.setScaleType(ImageView.ScaleType.CENTER_CROP);
             GradientDrawable coverMask = new GradientDrawable();
-            coverMask.setColor(0xff18272b);
-            coverMask.setCornerRadius(dp(context, 9));
+            coverMask.setColor(ARTWORK_BACKGROUND);
+            coverMask.setCornerRadius(dp(context, ARTWORK_CORNER_DP));
             artwork.setBackground(coverMask);
             artwork.setClipToOutline(true);
             int artworkSize = dp(context, compactWidth > 0 ? NOTCH_ARTWORK_SIZE : HEADER_HEIGHT);

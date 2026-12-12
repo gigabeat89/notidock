@@ -13,6 +13,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
@@ -113,6 +114,26 @@ public final class StatusBarGestureService extends AccessibilityService {
         }
     }
 
+    static void refreshDockSize() {
+        StatusBarGestureService service = connected;
+        if (service == null || service.surface == null) return;
+        if (service.open) {
+            service.closePanel("Dock size changed");
+        } else {
+            service.showHandle();
+        }
+    }
+
+    static void refreshIslandGap() {
+        StatusBarGestureService service = connected;
+        if (service == null || service.mediaNotch == null || service.closing
+                || (service.styleMotion != null && service.styleMotion.isRunning())) {
+            return;
+        }
+        int offset = service.dockTopOffset(MainActivity.selectedStyle(service));
+        service.surface.setPadding(0, offset, 0, 0);
+    }
+
     private void animateStyle(IslandNotification.Style style) {
         if (surface == null || mediaNotch == null || closing) {
             return;
@@ -125,15 +146,17 @@ public final class StatusBarGestureService extends AccessibilityService {
         float target = style == IslandNotification.Style.ISLAND ? 1f : 0f;
         float startShape = card.islandAmount();
         float startScale = panel.getScaleX();
+        int startOffset = panel.getPaddingTop();
         styleMotion = ValueAnimator.ofFloat(0f, 1f);
         styleMotion.setDuration(NotchExpansion.STYLE_TRANSITION_MS);
         styleMotion.setInterpolator(NotchExpansion.STYLE_TRANSITION_EASING);
         styleMotion.addUpdateListener(frame -> {
             float progress = (float) frame.getAnimatedValue();
-            float amount = startShape + (target - startShape) * Math.min(1f, progress);
+            float fraction = Math.min(1f, progress);
+            float amount = startShape + (target - startShape) * fraction;
             panel.setScaleX(NotchExpansion.styleTransitionScale(startScale, progress));
             card.setIslandAmount(amount);
-            int offset = Math.round(dp(IslandNotification.Style.ISLAND.topOffsetDp()) * amount);
+            int offset = Math.round(startOffset + (dockTopOffset(style) - startOffset) * fraction);
             if (panel.getPaddingTop() != offset) {
                 panel.setPadding(0, offset, 0, 0);
             }
@@ -252,7 +275,7 @@ public final class StatusBarGestureService extends AccessibilityService {
             popupMotion.setDuration(POPUP_FADE_MS);
             popupMotion.setInterpolator(new DecelerateInterpolator(2.4f));
         } else {
-            panel.setTranslationY(-Math.max(dp(NOTCH_HEIGHT_DP), panel.getHeight()));
+            panel.setTranslationY(-Math.max(mediaNotch.compactHeight(), panel.getHeight()));
             panel.setAlpha(1f);
             panel.setVisibility(View.VISIBLE);
             popupMotion = ObjectAnimator.ofFloat(panel, View.TRANSLATION_Y, 0f);
@@ -382,6 +405,7 @@ public final class StatusBarGestureService extends AccessibilityService {
     @Override
     protected void onServiceConnected() {
         windows = getSystemService(WindowManager.class);
+        notchLocked = MainActivity.playbackPinned(this);
         connected = this;
         IslandNotification.setNotchReceiver((context, icon, title, message, statusIcon) ->
                 offerEntry(new NotchEntry(context.getPackageName(), icon, title, message, statusIcon)));
@@ -514,8 +538,9 @@ public final class StatusBarGestureService extends AccessibilityService {
             display = new Rect(0, 0, size.x, size.y);
             statusBarHeight = dp(40);
         }
-        int dockWidth = dp(expanded || secondaryEntry != null ? NOTCH_CONTROLS_WIDTH_DP : NOTCH_WIDTH_DP);
-        int dockBottom = display.top + dp(NOTCH_HEIGHT_DP + MainActivity.selectedStyle(this).topOffsetDp());
+        int dockWidth = dockDp(expanded || secondaryEntry != null ? NOTCH_CONTROLS_WIDTH_DP : NOTCH_WIDTH_DP);
+        int dockBottom = display.top + dockDp(NOTCH_HEIGHT_DP)
+                + dockTopOffset(MainActivity.selectedStyle(this));
         if (expanded && surface != null) dockBottom = display.top + surface.getHeight();
         Rect dock = new Rect(display.centerX() - dockWidth / 2, display.top,
                 display.centerX() + dockWidth / 2, dockBottom);
@@ -627,7 +652,7 @@ public final class StatusBarGestureService extends AccessibilityService {
         removeSurface();
         FrameLayout handle = newSurface("Open NotiDock");
         handle.setBackgroundColor(Color.TRANSPARENT);
-        addSurface(handle, Math.round(dp(NOTCH_WIDTH_DP) * HANDLE_WIDTH_FRACTION), dp(HANDLE_HEIGHT_DP));
+        addSurface(handle, Math.round(dockDp(NOTCH_WIDTH_DP) * HANDLE_WIDTH_FRACTION), dp(HANDLE_HEIGHT_DP));
         schedulePinnedPlaybackCheck();
     }
 
@@ -660,16 +685,24 @@ public final class StatusBarGestureService extends AccessibilityService {
         canExpand = primaryEntry.canExpand();
         int displayWidth = getResources().getDisplayMetrics().widthPixels;
         int lane = Math.min(dp(64), displayWidth / 7);
-        int expandedWidth = Math.min(dp(NOTCH_CONTROLS_WIDTH_DP), displayWidth - 2 * lane);
-        mediaNotch = new NotchExpansion(this, primaryEntry, Math.min(dp(NOTCH_WIDTH_DP), expandedWidth),
-                dp(NOTCH_HEIGHT_DP), expandedWidth, maximumPanelHeight(), lane);
+        int expandedWidth = Math.min(dockDp(NOTCH_CONTROLS_WIDTH_DP), displayWidth - 2 * lane);
+        int compactHeight = dockDp(NOTCH_HEIGHT_DP);
+        Context dockContext = this;
+        int densityDpi = dockDensityDpi();
+        if (densityDpi != getResources().getConfiguration().densityDpi) {
+            Configuration configuration = new Configuration();
+            configuration.densityDpi = densityDpi;
+            dockContext = createConfigurationContext(configuration);
+        }
+        mediaNotch = new NotchExpansion(dockContext, primaryEntry, Math.min(dockDp(NOTCH_WIDTH_DP), expandedWidth),
+                compactHeight, expandedWidth, maximumPanelHeight(), lane);
         mediaNotch.setIslandAmount(style == IslandNotification.Style.ISLAND ? 1f : 0f);
-        panel.setPadding(0, dp(style.topOffsetDp()), 0, 0);
+        panel.setPadding(0, dockTopOffset(style), 0, 0);
         panel.addView(mediaNotch, new FrameLayout.LayoutParams(-1, -1));
         panel.setHapticFeedbackEnabled(false);
         panel.setOnLongClickListener(this::toggleNotchLock);
         // Reserve both sides up front to keep the primary card centered during a swap.
-        if (!addSurface(panel, mediaNotch.windowWidth(), dockWindowHeight(dp(NOTCH_HEIGHT_DP)))) {
+        if (!addSurface(panel, mediaNotch.windowWidth(), dockWindowHeight(compactHeight))) {
             showHandle();
             return false;
         }
@@ -758,7 +791,7 @@ public final class StatusBarGestureService extends AccessibilityService {
         expanded = false;
         canExpand = primaryEntry.canExpand();
         mediaNotch.swap(primaryEntry, outgoing, secondaryOnLeft, detachMusic, removeOutgoing, this::swapEntries, () -> {
-            resizeNotch(dp(NOTCH_HEIGHT_DP));
+            resizeNotch(mediaNotch.compactHeight());
             if (removeOutgoing && secondaryEntry == outgoing) {
                 secondaryEntry = null;
                 mediaNotch.clearChip();
@@ -798,12 +831,12 @@ public final class StatusBarGestureService extends AccessibilityService {
         expanded = primaryEntry.expanded;
         canExpand = primaryEntry.canExpand();
         mediaNotch.setEntry(primaryEntry);
-        resizeNotch(expanded ? mediaNotch.expandedHeight() : dp(NOTCH_HEIGHT_DP));
+        resizeNotch(expanded ? mediaNotch.expandedHeight() : mediaNotch.compactHeight());
         surface.setContentDescription(primaryEntry.label());
     }
 
     private int dockWindowHeight(int contentHeight) {
-        return contentHeight + dp(IslandNotification.Style.ISLAND.topOffsetDp());
+        return contentHeight + dp(MainActivity.MAX_ISLAND_GAP);
     }
 
     private void resizeNotch(int height) {
@@ -855,7 +888,7 @@ public final class StatusBarGestureService extends AccessibilityService {
         expanded = false;
         primaryEntry.expanded = false;
         surface.setContentDescription(primaryEntry.label());
-        mediaNotch.collapse(() -> resizeNotch(dp(NOTCH_HEIGHT_DP)));
+        mediaNotch.collapse(() -> resizeNotch(mediaNotch.compactHeight()));
         log("Controls collapsed");
     }
 
@@ -872,20 +905,32 @@ public final class StatusBarGestureService extends AccessibilityService {
                 || !primaryEntry.isPlaying()) {
             return false;
         }
-        notchLocked = !notchLocked;
-        wasPlayingLocked = notchLocked;
-        updateLockedDescription();
-        if (notchLocked && secondaryEntry != null) {
-            scheduleTransientTimeout(secondaryEntry);
-        } else if (!notchLocked) {
-            clearTransientTimeout();
-        }
+        MainActivity.setPlaybackPinned(this, !notchLocked);
         mediaNotch.animatePress();
         mediaNotch.showPinFeedback(notchLocked);
+        return true;
+    }
+
+    static void refreshPlaybackPin(boolean pinned) {
+        if (connected != null) connected.applyPlaybackPin(pinned);
+    }
+
+    private void applyPlaybackPin(boolean pinned) {
+        if (notchLocked == pinned) return;
+        notchLocked = pinned;
+        wasPlayingLocked = isPlayingLocked();
+        updateLockedDescription();
+        if (!prioritizedNotice) {
+            if (wasPlayingLocked) {
+                NotchEntry temporary = primaryEntry.isPlaying() ? secondaryEntry : primaryEntry;
+                if (temporary != null) scheduleTransientTimeout(temporary);
+            } else if (!pinned) {
+                clearTransientTimeout();
+            }
+        }
         restartIdleTimeout();
         schedulePinnedPlaybackCheck();
         log(notchLocked ? "Notch locked" : "Notch unlocked");
-        return true;
     }
 
     private boolean isPlayingLocked() {
@@ -1508,6 +1553,18 @@ public final class StatusBarGestureService extends AccessibilityService {
             musicTransition = null;
             windows.removeViewImmediate(transition);
         }
+    }
+
+    private int dockTopOffset(IslandNotification.Style style) {
+        return style == IslandNotification.Style.ISLAND ? dp(MainActivity.islandGap(this)) : 0;
+    }
+
+    private int dockDensityDpi() {
+        return Math.round(getResources().getConfiguration().densityDpi * MainActivity.dockSize(this) / 100f);
+    }
+
+    private int dockDp(int value) {
+        return Math.round(value * (dockDensityDpi() / 160f));
     }
 
     private int dp(int value) {

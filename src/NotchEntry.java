@@ -104,14 +104,19 @@ final class NotchEntry {
         LinearLayout row = new LinearLayout(context);
         row.setPadding(dp(context, 18), 0, dp(context, 18), 0);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        boolean appNotice = key.startsWith(APP_NOTICE);
         ImageView icon = new ImageView(context);
         if (art == null) {
             icon.setImageResource(R.drawable.ic_now_playing);
         } else {
             icon.setImageDrawable(cardArtwork(context));
         }
-        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        row.addView(icon, new LinearLayout.LayoutParams(dp(context, 38), dp(context, 40)));
+        if (appNotice) {
+            styleNotificationIcon(icon);
+        } else {
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        }
+        row.addView(icon, new LinearLayout.LayoutParams(dp(context, 38), dp(context, appNotice ? 38 : 40)));
 
         LinearLayout labels = new LinearLayout(context);
         labels.setOrientation(LinearLayout.VERTICAL);
@@ -119,11 +124,11 @@ final class NotchEntry {
         LinearLayout.LayoutParams labelLayout = new LinearLayout.LayoutParams(0, -2, 1f);
         labelLayout.leftMargin = dp(context, 10);
         row.addView(labels, labelLayout);
-        labels.addView(text(context, label(), 14, Color.WHITE));
+        labels.addView(text(context, label(), 14, Color.WHITE, appNotice));
         CharSequence detailText = media == null ? message : media.summary().detail;
         Drawable marker = statusIcon;
         if (!TextUtils.isEmpty(detailText) || marker != null) {
-            TextView detail = text(context, detailText, 12, 0xffbdc9cf);
+            TextView detail = text(context, detailText, 12, 0xffbdc9cf, appNotice);
             if (marker != null) {
                 int size = dp(context, 14);
                 marker.setBounds(0, 0, size, size);
@@ -208,6 +213,10 @@ final class NotchEntry {
             }
         }
         icon.setImageDrawable(drawable);
+        if (key.startsWith(APP_NOTICE)) {
+            styleNotificationIcon(icon);
+            return icon;
+        }
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         int padding = dp(context, 5);
         icon.setPadding(padding, padding, padding, padding);
@@ -216,6 +225,15 @@ final class NotchEntry {
         background.setCornerRadius(dp(context, 11));
         icon.setBackground(background);
         return icon;
+    }
+
+    private static void styleNotificationIcon(ImageView icon) {
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(MediaPanel.ARTWORK_BACKGROUND);
+        mask.setCornerRadius(dp(icon.getContext(), MediaPanel.ARTWORK_CORNER_DP));
+        icon.setBackground(mask);
+        icon.setClipToOutline(true);
+        icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
     }
 
     private Drawable cardArtwork(Context context) {
@@ -273,12 +291,23 @@ final class NotchEntry {
     }
 
     private static TextView text(Context context, CharSequence value, int size, int color) {
+        return text(context, value, size, color, false);
+    }
+
+    private static TextView text(Context context, CharSequence value, int size, int color,
+            boolean scrollOverflow) {
         TextView text = new TextView(context);
         text.setText(value);
         text.setTextSize(size);
         text.setTextColor(color);
         text.setSingleLine();
-        text.setEllipsize(TextUtils.TruncateAt.END);
+        text.setEllipsize(scrollOverflow ? TextUtils.TruncateAt.MARQUEE : TextUtils.TruncateAt.END);
+        if (scrollOverflow) {
+            text.setHorizontalFadingEdgeEnabled(true);
+            text.setFadingEdgeLength(dp(context, 6));
+            text.setMarqueeRepeatLimit(-1);
+            text.setSelected(true);
+        }
         return text;
     }
 
