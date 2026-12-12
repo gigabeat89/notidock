@@ -1,14 +1,51 @@
-# IslandNotification สำหรับ Android
+# NotiDock for Android
 
-Android library สำหรับแสดงการ์ดแจ้งเตือนทึบมุมมนที่ขยายจากกึ่งกลางออกซ้าย–ขวา รองรับ Android API 26 ขึ้นไป ใช้ Android SDK โดยตรง
+NotiDock shows a Now Playing card, app alerts, and M-Pencil charging status at the top of the screen. It was tested on the Huawei MatePad Pro 12.2 Global (MRDI-W09). The included IslandNotification library uses the Android SDK directly and supports Android 8.0 (API 26) and later.
 
-## ความเป็นส่วนตัวของ NotiDock
+[Download NotiDock v1.0](https://github.com/gigabeat89/notidock/releases/download/v1.0/NotiDock-v1.0.apk) · [GitHub Releases](https://github.com/gigabeat89/notidock/releases)
 
-แอป NotiDock ใช้ข้อมูลสื่อและแจ้งเตือนเพื่อแสดงการ์ดบนอุปกรณ์ และใช้ Accessibility เพื่อรับท่าปัดและตรวจหน้าต่างที่กำลังแสดงอยู่ คุณเลือกได้ว่าจะคัดลอกหรือแชร์รายงานวิเคราะห์เมื่อใด ส่วนปุ่ม Check for updates จะติดต่อ GitHub เพื่อดูรุ่นล่าสุด อ่านรายละเอียดสิทธิ์และผลของ Advanced settings ได้ที่ [ความเป็นส่วนตัวและสิทธิ์ · Privacy & Permissions](PRIVACY.md) หรือใน Settings → About ของแอป
+## Set up NotiDock
 
-## ใช้ในโปรเจกต์ใหม่
+1. Install the APK and open NotiDock.
+2. Under **Permissions**, open **Accessibility** and enable the **NotiDock status bar gestures** service.
+3. Open **Notification access** and allow **NotiDock Now Playing** to read media sessions. NotiDock also uses notification package, channel, and timing information to recognize a system screen recording when there's no media card to show.
 
-วาง `IslandNotification.aar` ใน `app/libs/` แล้วเพิ่มใน `app/build.gradle.kts`
+Choose **Island** or **Notch** under **Dock style**. Island expands sideways. Notch slides down from the top edge. Both styles have the same features and remember your selection. Use **Dock size** to resize either style and **Island top gap** to adjust the distance from the top when using Island.
+
+## Gestures and Now Playing
+
+- Swipe down from the center of the top edge to open NotiDock. The invisible gesture area is about 80% as wide as the card.
+- Swipe down on the card to open the system Notification Center. Swiping down from the left side of the top edge also opens Notification Center. If NotiDock has nothing to show, a center swipe opens Notification Center directly.
+- Swipe up to dismiss the card. An unpinned card normally closes after five seconds of inactivity.
+- Tap **Now Playing** to expand the music controls. Play, pause, previous, next, and seeking depend on what the player supports. The panel shows one player, preferring the one currently playing and otherwise choosing the most recently used paused player.
+- Turn on **Pin Now Playing** under **Playback**, or touch and hold a playing card to pin it. Touch and hold it again to unpin. The card hides while its media app is in the foreground.
+- When you leave an app that is playing media, NotiDock briefly shows its card. The waveform animates while media is playing.
+
+When an app alert arrives while a music card is visible, the alert takes the main position and the music waveform moves into a smaller slot on the right. The music card returns when the alert expires or when you tap the waveform. While Music Controls are open, alerts appear in the side slot. Tapping an alert opens the destination supplied by the app, just as tapping it in Notification Center would.
+
+## Advanced settings
+
+The main screen includes setup instructions under **Advanced settings → How to start Shizuku**.
+
+### App notifications
+
+Turn on **App notifications** under **Advanced settings → Notifications** to show supported alerts in NotiDock. This disables Android's heads-up banners across the device. Turning it off restores system banners. Alerts remain in Notification Center in both modes. Changing the heads-up setting requires Shizuku.
+
+### M-Pencil charging
+
+Turn on **Hide Huawei charging popup** under **Advanced settings → M-Pencil**. This uses Shizuku to disable Huawei's M-Pencil Floating Menu on supported MatePads and enables the NotiDock charging card. Attach the pen to see the battery percentage reported by the tablet. The card dismisses automatically. Turning the option off restores Huawei's popup. Disabling the Floating Menu can also affect Huawei's pen shortcuts.
+
+NotiDock monitors pen status on the Home screen through a foreground service with a silent status notification. Reopen NotiDock after a force stop or reboot to resume monitoring. If Huawei stops monitoring in the background, go to **Launch manager → NotiDock → Manage manually** and enable **Run in background**. You can also exempt NotiDock from **Battery optimization**.
+
+To set the battery exemption through ADB, run `adb shell cmd deviceidle whitelist +local.droplet.poc`. To remove it, run `adb shell cmd deviceidle whitelist -local.droplet.poc`.
+
+## Privacy and permissions
+
+NotiDock uses media and notification information to show cards on your device. It uses Accessibility to handle top-edge gestures and identify the active app or system window. You choose when to copy or share diagnostic reports. **Check for updates** contacts GitHub to look for a new release. See [Privacy & Permissions](PRIVACY.md) or **Settings → About** in the app.
+
+## Use IslandNotification in another Android project
+
+Place `IslandNotification.aar` in `app/libs/` and add it to `app/build.gradle.kts`.
 
 ```kotlin
 dependencies {
@@ -16,7 +53,7 @@ dependencies {
 }
 ```
 
-เรียกบน main thread หลังจาก `FrameLayout` รากแสดงบนหน้าจอแล้ว
+Call it on the main thread after the root `FrameLayout` is visible.
 
 ```kotlin
 import local.droplet.island.IslandNotification
@@ -24,70 +61,48 @@ import local.droplet.island.IslandNotification
 IslandNotification.show(
     rootFrameLayout,
     getDrawable(R.drawable.ic_sync),
-    "ซิงก์เสร็จแล้ว",
-    "อัปเดตข้อมูลเรียบร้อย"
+    "Sync complete",
+    "Your data is up to date"
 )
 ```
 
-ไอคอนเป็น `Drawable` ของแอป ตั้งเป็น `null` เพื่อแสดงเฉพาะข้อความได้ การ์ดหุบเองหลังประมาณ 4 วินาที การเรียกซ้ำในรากเดียวกันจะแทนการ์ดก่อนหน้า โหมดในแอปใช้ขอบบนของ `FrameLayout` ตามที่แอปจัดไว้และใช้ได้ทันทีโดยไม่ต้องขอสิทธิ์เพิ่ม
+Pass an app `Drawable` for the icon, or `null` for a text-only card. The card closes after about four seconds. Calling it again on the same root replaces the previous card. In-app cards use the top edge of the supplied `FrameLayout` and require no additional permission.
 
-## ใช้เป็นแถบลอย
+### Show a floating overlay
 
-ถ้าต้องการให้การ์ดลอยทับแอปอื่น ให้แอปที่เรียกใช้ประกาศสิทธิ์นี้ใน manifest
+Declare the following permission in the calling app's manifest.
 
 ```xml
 <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 ```
 
-จากนั้นให้ผู้ใช้เปิด **Display over other apps** สำหรับแอปของคุณ แล้วเรียกบน main thread
+After the user grants **Display over other apps**, call the library on the main thread.
 
 ```kotlin
 val shown = IslandNotification.showOverlay(
     this,
     getDrawable(R.drawable.ic_sync),
-    "ซิงก์เสร็จแล้ว",
-    "อัปเดตข้อมูลเรียบร้อย"
+    "Sync complete",
+    "Your data is up to date"
 )
 ```
 
-`shown` เป็น `false` เมื่อระบบขาดสิทธิ์หรือปฏิเสธหน้าต่าง การ์ดลอยแตะเพื่อปิดได้ การเรียกใหม่จะแทนการ์ดลอยก่อนหน้าจากแอปเดียวกัน
+The return value is `false` if permission is missing or Android rejects the window. Tap the overlay to dismiss it. A new overlay replaces the previous one from the same app.
 
-ใช้ `showStatusOverlay(context, artwork, title, message, statusIcon)` สำหรับการ์ดที่ต้องใช้ภาพด้านซ้ายขนาดใหญ่ขึ้น ข้อความชิดขวา และไอคอนขนาดเล็กหน้าข้อความบรรทัดล่าง ส่ง `null` ใน `statusIcon` ได้
+Use `showStatusOverlay(context, artwork, title, message, statusIcon)` for larger artwork on the left, right-aligned text, and an optional small icon before the second line. Pass `IslandNotification.Style.NOTCH` as the last argument to `show`, `showOverlay`, or `showStatusOverlay` for the Notch shape. The default shape is Island. The library renders the supplied content. M-Pencil monitoring lives in the NotiDock app.
 
-โหมด **Island** ขยายออกด้านข้าง ส่วน **Notch** เลื่อนลงจากขอบบน ใน NotiDock ปุ่ม **Dock style** จะเปลี่ยนรูปทรงและตำแหน่งของการ์ด โดยทั้งสองแบบใช้ฟังก์ชันเดียวกันและจำค่าที่เลือกไว้ หากเรียกจากแอปอื่น ให้ส่ง `IslandNotification.Style.NOTCH` เป็นอาร์กิวเมนต์สุดท้ายของ `show`, `showOverlay` หรือ `showStatusOverlay` การเรียกเดิมใช้ Island
+## Build from source
 
-## ท่าปัดบนแถบสถานะ
+Use JDK 17 or 21, Android SDK Platform 34, and Build Tools 36.0.0. Set `JAVA_HOME` and `ANDROID_HOME`, then run `./build.sh`. The script creates `build/IslandNotification.aar` and `build/Droplet-PoC.apk`. Use `./build.sh --library-only` to build just the AAR.
 
-กด **Status bar gestures** ใน NotiDock แล้วเปิดบริการ **NotiDock status bar gestures** ใน Accessibility เมื่อเปิดแล้ว ให้ปัดลงจากตรงกลางขอบบนเพื่อเปิดการ์ด NotiDock จากนั้นปัดลงบนการ์ดเพื่อเปิดแผงแจ้งเตือนของระบบ ปัดขอบบนฝั่งซ้ายเพื่อเปิดแผงระบบตามเดิม แตะการ์ดหรือปัดขึ้นบนการ์ดเพื่อเลื่อนปิด การ์ดจะหุบอัตโนมัติเมื่อไม่มีการสัมผัส 5 วินาที หากไม่ได้ปักหมุดไว้ ถ้าไม่มีข้อมูลให้แสดง การปัดลงจากกลางขอบบนจะเปิดแผงแจ้งเตือนของระบบ
+The library source is in `island/`. The app source is in `src/`, and the app compiles against the same AAR produced by the build.
 
-พื้นที่รับปัดตรงกลางขอบบนกว้าง 80% ของการ์ดและไม่มีเครื่องหมายบนหน้าจอ บริการใช้ Accessibility เพื่อรับท่าปัดและตรวจว่าแอปหรือหน้าต่างระบบใดกำลังแสดงอยู่ ปิดบริการได้จากหน้า Accessibility เดิม
+### Publish an update
 
-เมื่อปัดเปิด NotiDock การ์ด **Now Playing** จะแสดงข้อมูลจากตัวเล่นของ Android พร้อมแถบเสียงห้าแท่งที่ขยับขณะเล่น แตะการ์ดเพื่อเปิดปุ่มเล่น/หยุด เพลงก่อนหน้า/ถัดไป และแถบเลื่อนตามคำสั่งที่ตัวเล่นรองรับ การ์ดจะขยายกว้างและสูงขึ้นจากตำแหน่งเดิม แผงควบคุมแสดงการ์ดเดียว โดยเลือกแอปที่กำลังเล่นก่อน ถ้าหยุดอยู่ทั้งหมดจะเลือกตัวเล่นที่เปิดล่าสุด เมื่อออกจากแอปที่กำลังเล่นสื่อ NotiDock จะแสดงการ์ดสั้น ๆ แล้วหุบกลับ
+**Check for updates** downloads the APK for a newer public GitHub release and starts installation. Android may ask for permission or confirmation.
 
-เปิดสิทธิ์ผ่านปุ่ม **Now Playing access** แล้วอนุญาต **NotiDock Now Playing** แอปอ่าน MediaSession และตรวจแพ็กเกจ ช่องแจ้งเตือน และเวลาของการอัดหน้าจอระบบเพื่อแสดงการ์ดสถานะเมื่อไม่มีการ์ดสื่อ การ์ดปากกาจะแสดงชั่วคราวเมื่อแปะชาร์จและหายไปเอง
+Keep the same package name and signing key, increment `versionCode`, and match `versionName` to the Git tag, such as `1.0` for `v1.0`. Attach the APK to the release as `NotiDock-v1.0.apk`, replacing the version in the filename for each release.
 
-เมื่อมีแจ้งเตือนใหม่ระหว่างแสดงการ์ดเพลง แจ้งเตือนจะขึ้นเป็นการ์ดหลัก และคลื่นเพลงจะย่ออยู่ทางขวาจนแจ้งเตือนหมดเวลาหรือแตะคลื่นเพื่อกลับไปที่เพลง ระหว่างเปิด Music Controls แจ้งเตือนใหม่จะอยู่ด้านข้าง แตะการ์ดแจ้งเตือนเพื่อเปิดปลายทางที่แอพกำหนดไว้ในแผงแจ้งเตือนของระบบ
+## License
 
-บนหน้าหลัก ที่ **Advanced settings → Notifications** เปิด **App notifications** เพื่อใช้การ์ด NotiDock และซ่อนแบนเนอร์ Heads-up ของ Android ทั้งเครื่อง ปิดสวิตช์เพื่อคืนแบนเนอร์ระบบ รายการยังอยู่ใน Notification Center ทั้งสองโหมด การเปลี่ยนค่าแบนเนอร์ระบบต้องใช้ Shizuku
-
-## ทดลองกับ M-Pencil บน MatePad
-
-เปิด **Hide Huawei charging popup** ในกล่อง **M-Pencil** เพื่อซ่อนป๊อปอัป Huawei และเปิดการ์ดชาร์จของ NotiDock อัตโนมัติ ต้องใช้ Shizuku เพื่อเปลี่ยนค่านี้ เมื่อแปะปากกา การ์ดจะแสดงเปอร์เซ็นต์แบตที่เครื่องรายงาน การเฝ้าสถานะทำงานต่อบนหน้า Home ผ่าน foreground service พร้อมรายการสถานะเงียบในแถบแจ้งเตือน เมื่อปิดสวิตช์ จะกลับไปใช้ป๊อปอัปเดิมของ Huawei หากบังคับปิดแอปหรือรีสตาร์ตเครื่อง ให้เปิด NotiDock เพื่อเริ่มเฝ้าสถานะอีกครั้ง
-
-บน MatePad รุ่นที่ทดสอบ ระบบจัดการแบตอาจแช่แข็ง NotiDock หลังออกไปหน้า Home แม้ service ยังเปิดอยู่ ตั้ง **Launch manager → NotiDock → Manage manually → Run in background** และยกเว้น NotiDock จาก **Battery optimization** เฉพาะแอปนี้ การยกเว้นผ่าน ADB ใช้ `adb shell cmd deviceidle whitelist +local.droplet.poc` และยกเลิกได้ด้วย `adb shell cmd deviceidle whitelist -local.droplet.poc`
-
-บน MRDI-W09 ป๊อปอัปชาร์จของ Huawei เป็นหน้าต่างจากบริการระบบ ซึ่งสามารถซ่อนได้เมื่อปิดแพ็กเกจ M-Pencil Floating Menu การติดตาม M-Pencil อยู่ในแอปตัวอย่าง ส่วน AAR ใช้แสดงการ์ดจากข้อมูลที่แอปส่งมา
-
-## อัปเดตผ่าน GitHub Releases
-
-ปุ่ม **Check for updates** ดาวน์โหลด APK จาก Release สาธารณะและเริ่มติดตั้งให้เองเมื่อพบรุ่นใหม่ สำหรับแต่ละ Release ให้แนบ `Droplet-PoC.apk` หรือ `NotiDock.apk` โดยใช้แพ็กเกจและคีย์เซ็นเดิม เพิ่ม `versionCode` และตั้ง `versionName` ให้ตรงกับแท็ก Release เช่น `v0.2.0` สำหรับ `0.2.0`
-
-## Build จากซอร์ส
-
-ใช้ JDK 17 หรือ 21, Android SDK Platform 34 และ Build Tools 36.0.0 ตั้งค่า `JAVA_HOME` กับ `ANDROID_HOME` แล้วเรียก `./build.sh` เพื่อสร้าง `build/IslandNotification.aar` และ `build/Droplet-PoC.apk` ใช้ `./build.sh --library-only` เพื่อสร้างเฉพาะ AAR
-
-ซอร์ส library อยู่ใน `island/` และแอปตัวอย่างอยู่ใน `src/` แอปตัวอย่างคอมไพล์จากคลาสใน AAR เดียวกับไฟล์ที่แจก
-
-## ไลเซนส์
-
-NotiDock ใช้ฟรีและแชร์ลิงก์ดาวน์โหลดทางการหรือแจก APK ต้นฉบับแบบไม่คิดเงินได้ การขายหรือแจกแบบเก็บเงินต้องขออนุญาตเป็นลายลักษณ์อักษร ดู [NotiDock Free Use License](LICENSE) และ [ไลเซนส์ของ Shizuku API](licenses/Shizuku-API.txt)
+NotiDock is free to use. You may share the official download links or redistribute the original, unmodified APK free of charge. Selling the app or distributing it for a fee requires written permission. See the [NotiDock Free Use License](LICENSE) and the [Shizuku API license](licenses/Shizuku-API.txt).
