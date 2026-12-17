@@ -1294,7 +1294,7 @@ public final class MainActivity extends Activity {
                 .build();
         manager.notify(TEST_NOTIFICATION_ID, notice);
         if (appBannersEnabled(this)) {
-            long duration = StatusBarGestureService.NOTCH_IDLE_MS;
+            long duration = StatusBarGestureService.APP_NOTICE_IDLE_MS;
             if (sample != null) {
                 duration += NotchExpansion.DROP_MORPH_MS + StatusBarGestureService.MUSIC_SAMPLE_RETURN_MS;
             }

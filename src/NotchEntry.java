@@ -73,6 +73,10 @@ final class NotchEntry {
         media = null;
     }
 
+    boolean isAppNotice() {
+        return key.startsWith(APP_NOTICE);
+    }
+
     boolean canExpand() {
         return media != null && media.track != null;
     }
@@ -109,7 +113,7 @@ final class NotchEntry {
         LinearLayout row = new LinearLayout(context);
         row.setPadding(dp(context, 18), 0, dp(context, 18), 0);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        boolean appNotice = key.startsWith(APP_NOTICE);
+        boolean appNotice = isAppNotice();
         ImageView icon = new ImageView(context);
         if (art == null) {
             icon.setImageResource(R.drawable.ic_now_playing);
@@ -225,7 +229,7 @@ final class NotchEntry {
             }
         }
         icon.setImageDrawable(drawable);
-        if (key.startsWith(APP_NOTICE)) {
+        if (isAppNotice()) {
             styleNotificationIcon(icon);
             return icon;
         }

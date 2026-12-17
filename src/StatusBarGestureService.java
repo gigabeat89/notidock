@@ -54,7 +54,8 @@ public final class StatusBarGestureService extends AccessibilityService {
     private static final int NOTCH_WIDTH_DP = 255;
     private static final int NOTCH_HEIGHT_DP = 49;
     private static final int NOTCH_CONTROLS_WIDTH_DP = 340;
-    static final long NOTCH_IDLE_MS = 5000L;
+    private static final long NOTCH_IDLE_MS = 5000L;
+    static final long APP_NOTICE_IDLE_MS = 7000L;
     static final long MUSIC_SAMPLE_RETURN_MS = 1000L;
     private static final long HANDOFF_IDLE_MS = 3550L;
     private static final long PINNED_PLAYBACK_CHECK_MS = 650L;
@@ -766,7 +767,7 @@ public final class StatusBarGestureService extends AccessibilityService {
             return true;
         }
         if (primaryEntry.key.equals(entry.key)) {
-            if (NotchEntry.PENCIL.equals(entry.key) || entry.key.startsWith(NotchEntry.APP_NOTICE)) {
+            if (NotchEntry.PENCIL.equals(entry.key) || entry.isAppNotice()) {
                 primaryEntry = entry;
                 displayPrimary();
                 if (isPlayingLocked()) {
@@ -1087,7 +1088,7 @@ public final class StatusBarGestureService extends AccessibilityService {
         clearTransientTimeout();
         transientEntry = entry;
         prioritizedNotice = priority;
-        main.postDelayed(transientDismiss, NOTCH_IDLE_MS);
+        main.postDelayed(transientDismiss, entry.isAppNotice() ? APP_NOTICE_IDLE_MS : NOTCH_IDLE_MS);
     }
 
     private void clearTransientTimeout() {
@@ -1486,7 +1487,11 @@ public final class StatusBarGestureService extends AccessibilityService {
         main.removeCallbacks(idleDismiss);
         if (open && !closing && !prioritizedNotice
                 && (!isPlayingLocked() || expanded)) {
-            main.postDelayed(idleDismiss, handoff ? HANDOFF_IDLE_MS : NOTCH_IDLE_MS);
+            long timeout = handoff ? HANDOFF_IDLE_MS : NOTCH_IDLE_MS;
+            if (primaryEntry.isAppNotice() || (secondaryEntry != null && secondaryEntry.isAppNotice())) {
+                timeout = APP_NOTICE_IDLE_MS;
+            }
+            main.postDelayed(idleDismiss, timeout);
         }
     }
 
