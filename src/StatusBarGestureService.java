@@ -55,7 +55,6 @@ public final class StatusBarGestureService extends AccessibilityService {
     private static final int NOTCH_HEIGHT_DP = 49;
     private static final int NOTCH_CONTROLS_WIDTH_DP = 340;
     private static final long NOTCH_IDLE_MS = 5000L;
-    static final long APP_NOTICE_IDLE_MS = 7000L;
     static final long MUSIC_SAMPLE_RETURN_MS = 1000L;
     private static final long HANDOFF_IDLE_MS = 3550L;
     private static final long PINNED_PLAYBACK_CHECK_MS = 650L;
@@ -1088,7 +1087,8 @@ public final class StatusBarGestureService extends AccessibilityService {
         clearTransientTimeout();
         transientEntry = entry;
         prioritizedNotice = priority;
-        main.postDelayed(transientDismiss, entry.isAppNotice() ? APP_NOTICE_IDLE_MS : NOTCH_IDLE_MS);
+        long timeout = entry.isAppNotice() ? MainActivity.appNoticeDurationMs(this) : NOTCH_IDLE_MS;
+        main.postDelayed(transientDismiss, timeout);
     }
 
     private void clearTransientTimeout() {
@@ -1489,7 +1489,7 @@ public final class StatusBarGestureService extends AccessibilityService {
                 && (!isPlayingLocked() || expanded)) {
             long timeout = handoff ? HANDOFF_IDLE_MS : NOTCH_IDLE_MS;
             if (primaryEntry.isAppNotice() || (secondaryEntry != null && secondaryEntry.isAppNotice())) {
-                timeout = APP_NOTICE_IDLE_MS;
+                timeout = MainActivity.appNoticeDurationMs(this);
             }
             main.postDelayed(idleDismiss, timeout);
         }

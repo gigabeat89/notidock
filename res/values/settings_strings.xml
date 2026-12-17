@@ -19,6 +19,8 @@
     <string name="pin_instructions">**Touch and hold the Now Playing card to pin it. Touch and hold it again to unpin.**</string>
     <string name="notifications">Notifications</string>
     <string name="playback">Playback</string>
+    <string name="app_notice_duration">App notification duration</string>
+    <string name="app_notice_duration_value">%1$s s</string>
     <string name="app_alerts">App notifications</string>
     <string name="app_alerts_detail">On shows app alerts in NotiDock and hides system heads-up banners across the device. Off restores system banners. Notifications stay in Notification Center. Changing system banners requires Shizuku.</string>
     <string name="heads_up_failed">Could not change system heads-up banners.</string>

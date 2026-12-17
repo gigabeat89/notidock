@@ -19,6 +19,8 @@
     <string name="pin_instructions">**สามารถแตะการ์ดเพลงค้างไว้เพื่อปักหมุด และแตะค้างอีกครั้งเพื่อเลิกปักหมุด**</string>
     <string name="notifications">การแจ้งเตือน</string>
     <string name="playback">การเล่นสื่อ</string>
+    <string name="app_notice_duration">เวลาแสดงแจ้งเตือนจากแอป</string>
+    <string name="app_notice_duration_value">%1$s วิ</string>
     <string name="app_alerts">แจ้งเตือนจากแอป</string>
     <string name="app_alerts_detail">เปิดเพื่อแสดงแจ้งเตือนผ่าน NotiDock และซ่อนแบนเนอร์ระบบทั้งเครื่อง ปิดเพื่อคืนแบนเนอร์ระบบ รายการยังอยู่ในศูนย์แจ้งเตือน การเปลี่ยนค่าแบนเนอร์ระบบต้องใช้ Shizuku</string>
     <string name="heads_up_failed">เปลี่ยนการตั้งค่าแบนเนอร์แจ้งเตือนของระบบไม่สำเร็จ</string>

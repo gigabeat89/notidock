@@ -66,9 +66,11 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.io.IOException;
+import java.text.NumberFormat;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.IntConsumer;
+import java.util.function.IntFunction;
 
 import local.droplet.island.IslandNotification;
 import rikka.shizuku.Shizuku;
@@ -86,6 +88,11 @@ public final class MainActivity extends Activity {
     private static final String TRACK_CHANGE_NOTIFICATIONS = "track_change_notifications";
     private static final String PIN_PLAYBACK = "pin_playback";
     private static final String APP_BANNERS = "app_banners";
+    private static final String APP_NOTICE_DURATION = "app_notice_duration_ms";
+    private static final int MIN_APP_NOTICE_MS = 1000;
+    private static final int MAX_APP_NOTICE_MS = 8000;
+    private static final int DEFAULT_APP_NOTICE_MS = 7000;
+    private static final int APP_NOTICE_STEP_MS = 500;
     private static final String SUPPORT_EMAIL = "gigabeat.is@gmail.com";
 
     private static final int SHIZUKU_PERMISSION = 101;
@@ -332,7 +339,7 @@ public final class MainActivity extends Activity {
 
         previewSize = dockSize(this);
         previewGap = islandGap(this);
-        add(card, dockSlider(R.string.dock_size, R.string.dock_size_value,
+        add(card, dockSlider(R.string.dock_size, value -> getString(R.string.dock_size_value, value),
                 MIN_DOCK_SIZE, MAX_DOCK_SIZE, DOCK_SIZE_STEP, previewSize, value -> {
                     previewSize = value;
                     updatePreviewScale();
@@ -341,7 +348,7 @@ public final class MainActivity extends Activity {
                     saveDockSetting(DOCK_SIZE, value);
                     StatusBarGestureService.refreshDockSize();
                 }), 12);
-        islandGapSetting = dockSlider(R.string.island_gap, R.string.island_gap_value,
+        islandGapSetting = dockSlider(R.string.island_gap, value -> getString(R.string.island_gap_value, value),
                 MIN_ISLAND_GAP, MAX_ISLAND_GAP, 1, previewGap, value -> {
                     previewGap = value;
                     if (sampleCard != null) sampleCard.setTranslationY(dp(value) * previewIslandAmount);
@@ -380,7 +387,7 @@ public final class MainActivity extends Activity {
         return card;
     }
 
-    private LinearLayout dockSlider(int title, int valueFormat, int min, int max, int step, int initial,
+    private LinearLayout dockSlider(int title, IntFunction<String> formatValue, int min, int max, int step, int initial,
             IntConsumer preview, IntConsumer save) {
         LinearLayout group = column();
         LinearLayout header = new LinearLayout(this);
@@ -389,7 +396,7 @@ public final class MainActivity extends Activity {
         int labelId = View.generateViewId();
         name.setLabelFor(labelId);
         header.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView current = label(getString(valueFormat, initial), 13, colors.muted, false);
+        TextView current = label(formatValue.apply(initial), 13, colors.muted, false);
         header.addView(current);
         group.addView(header);
 
@@ -411,7 +418,7 @@ public final class MainActivity extends Activity {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 if (!fromUser) return;
                 int value = min + progress * step;
-                current.setText(getString(valueFormat, value));
+                current.setText(formatValue.apply(value));
                 if (Build.VERSION.SDK_INT >= 30) bar.setStateDescription(current.getText());
                 preview.accept(value);
                 if (!dragging) save.accept(value);
@@ -441,6 +448,11 @@ public final class MainActivity extends Activity {
         trackSwitch = addSwitch(group, R.string.track_alerts, R.string.track_alerts_detail);
         trackSwitch.setOnCheckedChangeListener((view, enabled) ->
                 updateNotificationOption(TRACK_CHANGE_NOTIFICATIONS, enabled));
+        NumberFormat seconds = NumberFormat.getNumberInstance(getResources().getConfiguration().getLocales().get(0));
+        add(group, dockSlider(R.string.app_notice_duration,
+                value -> getString(R.string.app_notice_duration_value, seconds.format(value / 1000.0)),
+                MIN_APP_NOTICE_MS, MAX_APP_NOTICE_MS, APP_NOTICE_STEP_MS, appNoticeDurationMs(this),
+                value -> {}, value -> saveDockSetting(APP_NOTICE_DURATION, value)), 12);
         return group;
     }
 
@@ -824,6 +836,12 @@ public final class MainActivity extends Activity {
     static void setPlaybackPinned(Context context, boolean pinned) {
         context.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PIN_PLAYBACK, pinned).apply();
         StatusBarGestureService.refreshPlaybackPin(pinned);
+    }
+
+    static int appNoticeDurationMs(Context context) {
+        int duration = context.getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getInt(APP_NOTICE_DURATION, DEFAULT_APP_NOTICE_MS);
+        return Math.max(MIN_APP_NOTICE_MS, Math.min(MAX_APP_NOTICE_MS, duration));
     }
 
     static boolean appBannersEnabled(Context context) {
@@ -1294,7 +1312,7 @@ public final class MainActivity extends Activity {
                 .build();
         manager.notify(TEST_NOTIFICATION_ID, notice);
         if (appBannersEnabled(this)) {
-            long duration = StatusBarGestureService.APP_NOTICE_IDLE_MS;
+            long duration = appNoticeDurationMs(this);
             if (sample != null) {
                 duration += NotchExpansion.DROP_MORPH_MS + StatusBarGestureService.MUSIC_SAMPLE_RETURN_MS;
             }
