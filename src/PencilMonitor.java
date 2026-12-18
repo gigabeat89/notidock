@@ -14,10 +14,9 @@ final class PencilMonitor {
     private static final String ATTACHED = "pencil_hall_attach_state";
     private static final String AUX_STATE = "huawei_bt_pencil_aux_state";
     private static final String LEVEL = "huawei_bt_pencil_battery_level";
-    private static final long ACTIVE_CHECK_MS = 240L;
+    private static final long ACTIVE_CHECK_MS = 2000L;
     private static final long HALL_CONFIRM_MS = 150L;
     private static final long COIL_CONFIRM_MS = 65L;
-    private static final long SCREEN_OFF_CHECK_MS = 1500L;
 
     interface OnAttach {
         void show(int batteryLevel);
@@ -30,6 +29,8 @@ final class PencilMonitor {
     private final Runnable onDetach;
     private final Handler main = new Handler(Looper.getMainLooper());
     private HandlerThread readerThread;
+    private Handler workerHandler;
+    private AttachmentReader activePoll;
     private ContentObserver observer;
 
     PencilMonitor(ContentResolver resolver, PowerManager power, Runnable onDockHint,
@@ -49,7 +50,9 @@ final class PencilMonitor {
         readerThread = reader;
         reader.start();
         Handler worker = new Handler(reader.getLooper());
+        workerHandler = worker;
         AttachmentReader poll = new AttachmentReader(reader, worker);
+        activePoll = poll;
         ContentObserver changes = new ContentObserver(worker) {
             @Override public void onChange(boolean selfChange) {
                 poll.read();
@@ -63,6 +66,18 @@ final class PencilMonitor {
             // Continue polling on Huawei builds that restrict settings observers.
         }
         worker.post(poll);
+    }
+
+    void onScreenStateChanged(boolean interactive) {
+        Handler worker = workerHandler;
+        AttachmentReader poll = activePoll;
+        if (worker == null || poll == null) {
+            return;
+        }
+        worker.removeCallbacks(poll);
+        if (interactive) {
+            worker.post(poll);
+        }
     }
 
     private final class AttachmentReader implements Runnable {
@@ -81,7 +96,9 @@ final class PencilMonitor {
 
         @Override public void run() {
             read();
-            worker.postDelayed(this, power.isInteractive() ? ACTIVE_CHECK_MS : SCREEN_OFF_CHECK_MS);
+            if (power.isInteractive()) {
+                worker.postDelayed(this, ACTIVE_CHECK_MS);
+            }
         }
 
         void read() {
@@ -173,6 +190,11 @@ final class PencilMonitor {
             resolver.unregisterContentObserver(observer);
             observer = null;
         }
+        if (workerHandler != null) {
+            workerHandler.removeCallbacksAndMessages(null);
+            workerHandler = null;
+        }
+        activePoll = null;
         if (readerThread != null) {
             readerThread.quitSafely();
             readerThread = null;

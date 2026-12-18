@@ -5,9 +5,12 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -25,6 +28,19 @@ public final class PencilWatchService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable finishHuaweiPopup = () -> StatusBarGestureService.yieldToPencilPopup(false);
     private PencilMonitor monitor;
+    private boolean screenReceiverRegistered;
+    private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (monitor == null) {
+                return;
+            }
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                monitor.onScreenStateChanged(false);
+            } else if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                monitor.onScreenStateChanged(true);
+            }
+        }
+    };
 
     private static boolean shouldWatch(Context context) {
         return HuaweiPencilMenu.enabled(context) != null
@@ -53,6 +69,14 @@ public final class PencilWatchService extends Service {
         super.onCreate();
         monitor = new PencilMonitor(getContentResolver(), getSystemService(PowerManager.class),
                 this::onDockHint, this::onPencilAttached, this::onPencilDetached);
+        IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(screenReceiver, filter);
+        }
+        screenReceiverRegistered = true;
     }
 
     @Override
@@ -74,6 +98,10 @@ public final class PencilWatchService extends Service {
 
     @Override
     public void onDestroy() {
+        if (screenReceiverRegistered) {
+            unregisterReceiver(screenReceiver);
+            screenReceiverRegistered = false;
+        }
         monitor.stop();
         main.removeCallbacks(finishHuaweiPopup);
         StatusBarGestureService.yieldToPencilPopup(false);

@@ -43,6 +43,7 @@ import android.view.accessibility.AccessibilityWindowInfo;
 import android.widget.FrameLayout;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import local.droplet.island.IslandNotification;
@@ -57,7 +58,8 @@ public final class StatusBarGestureService extends AccessibilityService {
     private static final long NOTCH_IDLE_MS = 5000L;
     static final long MUSIC_SAMPLE_RETURN_MS = 1000L;
     private static final long HANDOFF_IDLE_MS = 3550L;
-    private static final long PINNED_PLAYBACK_CHECK_MS = 650L;
+    private static final long PINNED_PLAYBACK_CHECK_MS = 2000L;
+    private static final long WINDOW_SCAN_DEBOUNCE_MS = 80L;
     private static final String HUAWEI_AUDIO_ACCESSORY = "com.huawei.audioaccessorymanager";
     private static final String HUAWEI_HEADPHONE_POPUP = "com.huawei.audionearby.mvp.view.NearbyActivity";
     private static final long HEADPHONE_POPUP_EXIT_MS = 350L;
@@ -73,6 +75,10 @@ public final class StatusBarGestureService extends AccessibilityService {
     private final Runnable checkPinnedPlayback = this::checkPinnedPlayback;
     private final Runnable resumeAfterHeadphonePopup = this::resumeAfterHeadphonePopup;
     private final Runnable clearTopSystemPopup = () -> setTopSystemPopup(false);
+    private final Runnable scanWindowsTask = this::scanWindowsNow;
+    private boolean pendingSystemWindowScan;
+    private boolean pendingForegroundScan;
+    private boolean screenInteractive = true;
     private WindowManager windows;
     private FrameLayout surface;
     private ObjectAnimator popupMotion;
@@ -414,6 +420,10 @@ public final class StatusBarGestureService extends AccessibilityService {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                screenInteractive = false;
+                main.removeCallbacks(scanWindowsTask);
+                pendingSystemWindowScan = false;
+                pendingForegroundScan = false;
                 main.removeCallbacks(resumeAfterHeadphonePopup);
                 headphonePopup = false;
                 main.removeCallbacks(clearTopSystemPopup);
@@ -423,6 +433,7 @@ public final class StatusBarGestureService extends AccessibilityService {
                 pendingAppNotice = null;
                 removeSurface();
             } else {
+                screenInteractive = true;
                 updateSystemWindows();
                 showHandleWhenUnlocked();
                 refreshWifiDirect();
@@ -449,6 +460,8 @@ public final class StatusBarGestureService extends AccessibilityService {
             WifiDirectStatus.registerChanges(this, wifiDirectChanges, main);
             listeningForScreen = true;
         }
+        PowerManager pm = getSystemService(PowerManager.class);
+        screenInteractive = pm == null || pm.isInteractive();
         updateSystemWindows();
         updateForegroundApp();
         log("Accessibility service connected");
@@ -458,13 +471,15 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (!screenInteractive) {
+            return;
+        }
         if (event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             int changes = AccessibilityEvent.WINDOWS_CHANGE_ADDED | AccessibilityEvent.WINDOWS_CHANGE_REMOVED
                     | AccessibilityEvent.WINDOWS_CHANGE_FOCUSED | AccessibilityEvent.WINDOWS_CHANGE_BOUNDS
                     | AccessibilityEvent.WINDOWS_CHANGE_TITLE;
             if (Build.VERSION.SDK_INT < 28 || (event.getWindowChanges() & changes) != 0) {
-                updateSystemWindows();
-                updateForegroundApp();
+                scheduleWindowScan(true, true);
             }
             return;
         }
@@ -493,12 +508,53 @@ public final class StatusBarGestureService extends AccessibilityService {
             main.removeCallbacks(resumeAfterHeadphonePopup);
             main.postDelayed(resumeAfterHeadphonePopup, HEADPHONE_POPUP_EXIT_MS);
         }
-        updateForegroundApp();
+        scheduleWindowScan(false, true);
+    }
+
+    private void scheduleWindowScan(boolean checkSystem, boolean checkForeground) {
+        pendingSystemWindowScan |= checkSystem;
+        pendingForegroundScan |= checkForeground;
+        main.removeCallbacks(scanWindowsTask);
+        main.postDelayed(scanWindowsTask, WINDOW_SCAN_DEBOUNCE_MS);
+    }
+
+    private void scanWindowsNow() {
+        boolean checkSystem = pendingSystemWindowScan;
+        boolean checkForeground = pendingForegroundScan;
+        pendingSystemWindowScan = false;
+        pendingForegroundScan = false;
+        if (!screenInteractive || (!checkSystem && !checkForeground)) {
+            return;
+        }
+        List<AccessibilityWindowInfo> windowList = getWindows();
+        try {
+            if (checkSystem) {
+                updateSystemWindowsFromList(windowList);
+            }
+            if (checkForeground) {
+                updateForegroundApp(focusedAppPackageFromList(windowList));
+            }
+        } finally {
+            for (AccessibilityWindowInfo window : windowList) {
+                window.recycle();
+            }
+        }
     }
 
     private String focusedAppPackage() {
+        List<AccessibilityWindowInfo> windowList = getWindows();
+        try {
+            return focusedAppPackageFromList(windowList);
+        } finally {
+            for (AccessibilityWindowInfo window : windowList) {
+                window.recycle();
+            }
+        }
+    }
+
+    private String focusedAppPackageFromList(List<AccessibilityWindowInfo> windowList) {
         String pkg = null;
-        for (AccessibilityWindowInfo window : getWindows()) {
+        for (AccessibilityWindowInfo window : windowList) {
             if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION
                     && window.isFocused() && !window.isInPictureInPictureMode()) {
                 AccessibilityNodeInfo root = window.getRoot();
@@ -510,14 +566,16 @@ public final class StatusBarGestureService extends AccessibilityService {
                     root.recycle();
                 }
             }
-            window.recycle();
         }
         return pkg;
     }
 
     private void updateForegroundApp() {
+        updateForegroundApp(focusedAppPackage());
+    }
+
+    private void updateForegroundApp(String pkg) {
         // The recents gesture can emit window-state events while no app window has focus.
-        String pkg = focusedAppPackage();
         String previous = foregroundApp;
         if (pkg == null || pkg.equals(previous)) {
             return;
@@ -553,6 +611,18 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     private void updateSystemWindows() {
         if (windows == null) return;
+        List<AccessibilityWindowInfo> windowList = getWindows();
+        try {
+            updateSystemWindowsFromList(windowList);
+        } finally {
+            for (AccessibilityWindowInfo window : windowList) {
+                window.recycle();
+            }
+        }
+    }
+
+    private void updateSystemWindowsFromList(List<AccessibilityWindowInfo> windowList) {
+        if (windows == null) return;
         Rect display;
         int statusBarHeight;
         if (Build.VERSION.SDK_INT >= 30) {
@@ -576,7 +646,7 @@ public final class StatusBarGestureService extends AccessibilityService {
         boolean shadeVisible = false;
         boolean popupVisible = false;
         Rect bounds = new Rect();
-        for (AccessibilityWindowInfo window : getWindows()) {
+        for (AccessibilityWindowInfo window : windowList) {
             if (window.getType() == AccessibilityWindowInfo.TYPE_SYSTEM) {
                 window.getBoundsInScreen(bounds);
                 if (window.isFocused() && isNotificationShadeWindow(window, bounds, display)) {
@@ -588,7 +658,6 @@ public final class StatusBarGestureService extends AccessibilityService {
                     popupVisible = true;
                 }
             }
-            window.recycle();
         }
         if (popupVisible) {
             main.removeCallbacks(clearTopSystemPopup);
@@ -1013,13 +1082,13 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     private void schedulePinnedPlaybackCheck() {
         main.removeCallbacks(checkPinnedPlayback);
-        if (!showingSystemPopup() && notchLocked && surface != null) {
+        if (screenInteractive && !showingSystemPopup() && notchLocked && surface != null) {
             main.postDelayed(checkPinnedPlayback, PINNED_PLAYBACK_CHECK_MS);
         }
     }
 
     private void checkPinnedPlayback() {
-        if (showingSystemPopup() || !notchLocked || surface == null) {
+        if (!screenInteractive || showingSystemPopup() || !notchLocked || surface == null) {
             return;
         }
         if (!closing) {

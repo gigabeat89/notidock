@@ -8,20 +8,28 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Animatable;
 import android.graphics.drawable.Drawable;
+import android.os.SystemClock;
 import android.view.animation.LinearInterpolator;
 
 final class PlayingEqualizer extends Drawable implements Animatable {
     private static final int COLOR = 0xffa9f0ca;
+    private static final long MIN_FRAME_INTERVAL_MS = 50L;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
     private float progress;
     private int alpha = 255;
+    private long lastDrawMs;
 
     PlayingEqualizer() {
         animator.setDuration(3600);
         animator.setInterpolator(new LinearInterpolator());
         animator.setRepeatCount(ValueAnimator.INFINITE);
         animator.addUpdateListener(frame -> {
+            long now = SystemClock.uptimeMillis();
+            if (now - lastDrawMs < MIN_FRAME_INTERVAL_MS) {
+                return;
+            }
+            lastDrawMs = now;
             progress = (float) frame.getAnimatedValue();
             invalidateSelf();
         });
@@ -48,7 +56,12 @@ final class PlayingEqualizer extends Drawable implements Animatable {
     }
 
     @Override
-    public void start() { animator.start(); }
+    public void start() {
+        lastDrawMs = 0L;
+        if (!animator.isRunning()) {
+            animator.start();
+        }
+    }
 
     @Override
     public void stop() { animator.cancel(); }

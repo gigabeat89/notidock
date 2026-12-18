@@ -119,9 +119,17 @@ final class MediaPanel {
         private final Runnable tick = new Runnable() {
             @Override public void run() {
                 refreshControls();
-                main.postDelayed(this, 450);
+                scheduleTickIfNeeded();
             }
         };
+
+        private void scheduleTickIfNeeded() {
+            main.removeCallbacks(tick);
+            if (isAttachedToWindow() && Boolean.TRUE.equals(shownPlaying)
+                    && timeline.getVisibility() == VISIBLE) {
+                main.postDelayed(tick, 1000L);
+            }
+        }
 
         PlayerCard(Context context, NowPlaying.Track track, int compactWidth) {
             super(context);
@@ -299,13 +307,25 @@ final class MediaPanel {
             controls.setImportantForAccessibility(accessibility);
             timeline.setVisibility(reveal > 0f ? VISIBLE : INVISIBLE);
             controls.setVisibility(reveal > 0f ? VISIBLE : INVISIBLE);
+            scheduleTickIfNeeded();
         }
 
         @Override protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             session.registerCallback(callbacks, main);
-            main.post(tick);
+            refreshControls();
+            scheduleTickIfNeeded();
             updateWaveform(Boolean.TRUE.equals(shownPlaying));
+        }
+
+        @Override public void onVisibilityAggregated(boolean isVisible) {
+            super.onVisibilityAggregated(isVisible);
+            updateWaveform(isVisible && Boolean.TRUE.equals(shownPlaying));
+            if (isVisible) {
+                scheduleTickIfNeeded();
+            } else {
+                main.removeCallbacks(tick);
+            }
         }
 
         @Override protected void onDetachedFromWindow() {
@@ -323,7 +343,7 @@ final class MediaPanel {
                 return;
             }
             waveform.setVisibility(playing ? VISIBLE : INVISIBLE);
-            if (playing && isAttachedToWindow()) {
+            if (playing && isAttachedToWindow() && isShown()) {
                 ((Animatable) equalizer).start();
             } else {
                 ((Animatable) equalizer).stop();
@@ -350,6 +370,7 @@ final class MediaPanel {
                 updateWaveform(playing);
                 toggle.setImageResource(playing ? R.drawable.ic_media_pause : R.drawable.ic_media_play);
                 toggle.setContentDescription(playing ? "Pause" : "Play");
+                scheduleTickIfNeeded();
             }
             enabled(toggle, canToggle);
             enabled(previous, (actions & PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0);
