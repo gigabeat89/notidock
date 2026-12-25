@@ -43,6 +43,7 @@ public final class NowPlaying extends NotificationListenerService {
             if (!item.getKey().equals(recordingKey)) {
                 recordingKey = item.getKey();
                 StatusBarGestureService.offer(new NotchEntry(new Snapshot(null, true, item)));
+                StatusBarGestureService.refreshHandle();
             }
         } else if (MainActivity.appBannersEnabled(this)) {
             forwardAppNotice(item);
@@ -116,6 +117,7 @@ public final class NowPlaying extends NotificationListenerService {
         forwardedNotices.remove(item.getKey());
         if (item.getKey().equals(recordingKey)) {
             recordingKey = null;
+            StatusBarGestureService.refreshHandle();
         }
     }
 
@@ -151,6 +153,7 @@ public final class NowPlaying extends NotificationListenerService {
         }
         trackWatches.clear();
         forwardedNotices.clear();
+        StatusBarGestureService.refreshHandle();
     }
 
     @Override
@@ -183,6 +186,7 @@ public final class NowPlaying extends NotificationListenerService {
             watch.session.unregisterCallback(watch);
             return true;
         });
+        StatusBarGestureService.refreshHandle();
     }
 
     private final class TrackWatch extends MediaController.Callback {
@@ -206,6 +210,7 @@ public final class NowPlaying extends NotificationListenerService {
 
         @Override public void onPlaybackStateChanged(PlaybackState state) {
             showIfReady(state);
+            StatusBarGestureService.refreshHandle();
         }
 
         private void showIfReady(PlaybackState state) {

@@ -2,7 +2,7 @@
 
 NotiDock shows a Now Playing card, app alerts, and M-Pencil charging status at the top of the screen. It was tested on the Huawei MatePad Pro 12.2 Global (MRDI-W09). The included IslandNotification library uses the Android SDK directly and supports Android 8.0 (API 26) and later.
 
-[Download NotiDock v1.0.1](https://github.com/gigabeat89/notidock/releases/download/v1.0.1/NotiDock-v1.0.1.apk) · [GitHub Releases](https://github.com/gigabeat89/notidock/releases) · [Changelog](CHANGELOG.md)
+[Download NotiDock v1.0.2](https://github.com/gigabeat89/notidock/releases/download/v1.0.2/NotiDock-v1.0.2.apk) · [GitHub Releases](https://github.com/gigabeat89/notidock/releases) · [Changelog](CHANGELOG.md)
 
 ## Set up NotiDock
 

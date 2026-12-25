@@ -79,6 +79,7 @@ public final class StatusBarGestureService extends AccessibilityService {
     private boolean pendingSystemWindowScan;
     private boolean pendingForegroundScan;
     private boolean screenInteractive = true;
+    private boolean ready;
     private WindowManager windows;
     private FrameLayout surface;
     private ObjectAnimator popupMotion;
@@ -124,11 +125,18 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     static void refreshDockSize() {
         StatusBarGestureService service = connected;
-        if (service == null || service.surface == null) return;
+        if (service == null || !service.ready) return;
         if (service.open) {
             service.closePanel("Dock size changed");
         } else {
             service.showHandle();
+        }
+    }
+
+    static void refreshHandle() {
+        StatusBarGestureService service = connected;
+        if (service != null) {
+            service.main.post(service::syncHandle);
         }
     }
 
@@ -174,13 +182,13 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     static boolean showPreview(NotchEntry entry) {
         StatusBarGestureService service = connected;
-        return service != null && service.surface != null
+        return service != null && service.ready
                 && (service.showingSystemPopup() || service.offerEntry(entry) || service.showPanel(null, entry));
     }
 
     static boolean showMusicSample(NotchEntry entry) {
         StatusBarGestureService service = connected;
-        if (service == null || service.surface == null || service.showingSystemPopup()) return false;
+        if (service == null || !service.ready || service.showingSystemPopup()) return false;
         if (service.open && !service.closing && entry.key.equals(service.primaryEntry.key)) return true;
         return service.showPanel(null, entry);
     }
@@ -216,7 +224,7 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     private void displayAppNotice(NotchEntry entry) {
         if (notificationShade || !MainActivity.appBannersEnabled(this)
-                || surface == null || getSystemService(KeyguardManager.class).isKeyguardLocked()) {
+                || !ready || getSystemService(KeyguardManager.class).isKeyguardLocked()) {
             return;
         }
         if (closing || showingSystemPopup()) {
@@ -243,7 +251,7 @@ public final class StatusBarGestureService extends AccessibilityService {
     }
 
     private void showTrackChange(NowPlaying.Track track) {
-        if (notchLocked || showingSystemPopup() || surface == null || closing || isForegroundTrack(track)
+        if (notchLocked || showingSystemPopup() || !ready || closing || isForegroundTrack(track)
                 || getSystemService(KeyguardManager.class).isKeyguardLocked()) {
             return;
         }
@@ -345,10 +353,11 @@ public final class StatusBarGestureService extends AccessibilityService {
         if (entry == null) {
             wifiDirectShown = false;
             removeStatusEntry(WifiDirectStatus.PACKAGE, "Wi-Fi Direct disconnected");
-        } else if (!wifiDirectShown && surface != null
+        } else if (!wifiDirectShown && ready
                 && !getSystemService(KeyguardManager.class).isKeyguardLocked()) {
             wifiDirectShown = offerEntry(entry) || showPanel(null, entry);
         }
+        syncHandle();
     }
 
     private final BroadcastReceiver wifiDirectChanges = new BroadcastReceiver() {
@@ -367,7 +376,7 @@ public final class StatusBarGestureService extends AccessibilityService {
         if (notificationShade) {
             return true;
         }
-        if (surface == null || getSystemService(KeyguardManager.class).isKeyguardLocked()) {
+        if (!ready || getSystemService(KeyguardManager.class).isKeyguardLocked()) {
             return false;
         }
         if (closing) {
@@ -431,6 +440,7 @@ public final class StatusBarGestureService extends AccessibilityService {
                 topPopupPresent = false;
                 notificationShade = false;
                 pendingAppNotice = null;
+                ready = false;
                 removeSurface();
             } else {
                 screenInteractive = true;
@@ -589,11 +599,12 @@ public final class StatusBarGestureService extends AccessibilityService {
             return;
         }
         schedulePinnedPlaybackCheck();
-        if (notificationShade || previous == null || surface == null) {
+        syncHandle();
+        if (notificationShade || previous == null || !ready) {
             return;
         }
         main.postDelayed(() -> {
-            if (showingSystemPopup() || !pkg.equals(foregroundApp) || surface == null
+            if (showingSystemPopup() || !pkg.equals(foregroundApp) || !ready
                     || !pkg.equals(focusedAppPackage())) {
                 return;
             }
@@ -684,11 +695,12 @@ public final class StatusBarGestureService extends AccessibilityService {
         notificationShade = visible;
         if (visible) {
             pendingAppNotice = null;
-            if (surface != null) {
+            if (open || surface != null) {
                 showHandle();
             }
         } else {
             updateSystemPopupVisibility(false);
+            syncHandle();
         }
         log(visible ? "Notification shade opened" : "Notification shade closed");
     }
@@ -729,6 +741,7 @@ public final class StatusBarGestureService extends AccessibilityService {
             IslandNotification.setNotchReceiver(null);
         }
         main.removeCallbacksAndMessages(null);
+        ready = false;
         removeSurface();
         if (listeningForScreen) {
             unregisterReceiver(screen);
@@ -739,25 +752,59 @@ public final class StatusBarGestureService extends AccessibilityService {
     }
 
     private void showHandleWhenUnlocked() {
-        if (surface == null && getSystemService(PowerManager.class).isInteractive()
+        if (!ready && getSystemService(PowerManager.class).isInteractive()
                 && !getSystemService(KeyguardManager.class).isKeyguardLocked()) {
+            ready = true;
             showHandle();
         }
     }
 
     private void showHandle() {
         removeSurface();
-        FrameLayout handle = newSurface("Open NotiDock");
-        handle.setBackgroundColor(Color.TRANSPARENT);
-        addSurface(handle, Math.round(dockDp(NOTCH_WIDTH_DP) * HANDLE_WIDTH_FRACTION), dp(HANDLE_HEIGHT_DP));
+        syncHandle();
         schedulePinnedPlaybackCheck();
     }
 
+    private boolean shouldShowHandle() {
+        if (!ready || open || notificationShade) {
+            return false;
+        }
+        NowPlaying.Snapshot snapshot = NowPlaying.current(this, lastOpened);
+        if (!snapshot.hasAccess) {
+            return false;
+        }
+        if (snapshot.track != null && snapshot.track.playing) {
+            return !isForegroundTrack(snapshot.track);
+        }
+        if (snapshot.recording != null) {
+            return true;
+        }
+        return WifiDirectStatus.current(this) != null;
+    }
+
+    private void syncHandle() {
+        if (open) {
+            return;
+        }
+        boolean needed = shouldShowHandle();
+        if (needed && surface == null) {
+            FrameLayout handle = newSurface("Open NotiDock");
+            handle.setBackgroundColor(Color.TRANSPARENT);
+            addSurface(handle, Math.round(dockDp(NOTCH_WIDTH_DP) * HANDLE_WIDTH_FRACTION), dp(HANDLE_HEIGHT_DP));
+        } else if (!needed && surface != null) {
+            removeSurface();
+        }
+    }
+
     private void showPanel(NowPlaying.Track departingTrack) {
-        showPanel(departingTrack, null);
+        showPanel(departingTrack, null, false);
     }
 
     private boolean showPanel(NowPlaying.Track departingTrack, NotchEntry statusEntry) {
+        return showPanel(departingTrack, statusEntry, false);
+    }
+
+    private boolean showPanel(NowPlaying.Track departingTrack, NotchEntry statusEntry, boolean allowNotifications) {
         if (notificationShade) {
             return false;
         }
@@ -769,12 +816,19 @@ public final class StatusBarGestureService extends AccessibilityService {
             statusEntry = WifiDirectStatus.current(this);
         }
         if (snapshot != null && isForegroundTrack(snapshot.track)) {
+            if (!open && allowNotifications) {
+                openNotifications();
+            }
             return true;
         }
-        if (!open && surface != null
+        if (!open && ready
                 && statusEntry == null && snapshot != null && snapshot.hasAccess && MediaPanel.height(snapshot) == 0) {
-            openNotifications();
-            return true;
+            syncHandle();
+            if (allowNotifications) {
+                openNotifications();
+                return true;
+            }
+            return false;
         }
         removeSurface();
         FrameLayout panel = newSurface("NotiDock. Tap for controls or swipe down for system notifications.");
@@ -1034,7 +1088,7 @@ public final class StatusBarGestureService extends AccessibilityService {
     }
 
     private void showPlaybackPinFeedback(boolean pinned) {
-        if (surface == null || showingSystemPopup()) return;
+        if (!ready || showingSystemPopup()) return;
         boolean openedForFeedback = !open || closing;
         if (openedForFeedback) {
             NowPlaying.Track track = NowPlaying.playingTrackOutside(this, foregroundApp);
@@ -1082,13 +1136,13 @@ public final class StatusBarGestureService extends AccessibilityService {
 
     private void schedulePinnedPlaybackCheck() {
         main.removeCallbacks(checkPinnedPlayback);
-        if (screenInteractive && !showingSystemPopup() && notchLocked && surface != null) {
+        if (screenInteractive && !showingSystemPopup() && notchLocked && ready) {
             main.postDelayed(checkPinnedPlayback, PINNED_PLAYBACK_CHECK_MS);
         }
     }
 
     private void checkPinnedPlayback() {
-        if (!screenInteractive || showingSystemPopup() || !notchLocked || surface == null) {
+        if (!screenInteractive || showingSystemPopup() || !notchLocked || !ready) {
             return;
         }
         if (!closing) {
@@ -1615,7 +1669,7 @@ public final class StatusBarGestureService extends AccessibilityService {
             if (open) {
                 openNotifications();
             } else {
-                showPanel(null);
+                showPanel(null, null, true);
             }
         });
     }
